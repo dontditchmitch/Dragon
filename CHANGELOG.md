@@ -1,18 +1,27 @@
 # Changelog
 
+## 0.2.8 — Authenticated Peer Foundation
+- Generate and persist a unique Ed25519 signing key for each installation, separate from the shared Dragon identity.
+- Restrict newly created private-key files to owner read/write on Unix systems; keep key files excluded from Git.
+- Display the local public-key fingerprint and trusted-peer count on the Network page.
+- Add explicit fingerprint-confirmed peer approval, trusted-peer lookup, and revocation primitives.
+- Add challenge signing and Ed25519 signature verification.
+- Add tests for key persistence, signature verification, fingerprint confirmation, revocation, and Dragon-identity mismatch.
+- Discovery remains untrusted. No network pairing handshake or encrypted transport is claimed in this release.
+
 ## 0.2.7 — Network Discovery Stabilization
 - Refresh the connected-installation count from the live peer list during UI updates.
-- Surface UDP beacon send failures in the Network status panel instead of silently ignoring them.
-- Centralize beacon decoding and reject malformed payloads, mismatched Dragon identities, self-announcements, empty/oversized hostnames, and unsupported protocol versions.
-- Add focused tests for malformed, mismatched, self, unsupported-protocol, and valid peer beacons.
-- Correct the Overview text so standalone mode is not mislabeled as an elected Main Body.
+- Surface UDP beacon send failures in the Network status panel.
+- Reject malformed, mismatched, self, empty-hostname, oversized-hostname, and unsupported-protocol announcements.
+- Add focused discovery validation tests.
+- Correct standalone-mode status text.
 
 ## 0.2.6 — Distributed Update Foundation
 - Added a local cache for signed manifests and packages that have already passed signature and SHA-256 verification.
 - Added platform-target validation before an artifact is retained for this installation.
 - Added update channel validation and a 2 GiB package-size safety limit.
 - Preserved the signed update verification engine from 0.2.5.
-- Peer-to-peer serving and installation remain intentionally gated until authenticated encrypted peer transport and rollback-safe platform installers are available.
+- Peer-to-peer serving and installation remain gated until authenticated encrypted peer transport and rollback-safe platform installers are available.
 
 ## 0.2.5 — Update Infrastructure
 - Added Ed25519 manifest verification and SHA-256 package verification.
