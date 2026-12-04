@@ -1,6 +1,10 @@
 # Changelog
 
 ## 0.2.8 — Authenticated Peer Foundation
+- Harden concurrent identity-key creation so an existing per-installation key is never overwritten; apply restrictive Unix permissions at file creation and on load.
+- Bound trust-registry reads to 1 MiB and reject non-regular files, malformed public keys, and mismatched registry/installation IDs.
+- Refuse silent public-key replacement for an already trusted installation UUID.
+- Add regression tests for key replacement and oversized trust registries.
 - Generate and persist a unique Ed25519 signing key for each installation, separate from the shared Dragon identity.
 - Restrict newly created private-key files to owner read/write on Unix systems; keep key files excluded from Git.
 - Display the local public-key fingerprint and trusted-peer count on the Network page.
