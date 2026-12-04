@@ -113,7 +113,7 @@ mod tests {
     #[test] fn restart_restores_hard_state_but_not_leadership_or_election() {
         let(mut original,a,b,_)=cluster();original.begin_election(&LogPosition{term:0,index:0}).unwrap();
         original.record_vote(original.term(),b).unwrap();
-        let restored=Coordination::restore(a,[a,b],original.term(),original.voted_for(),7).unwrap();
+        let mut restored=Coordination::restore(a,[a,b],original.term(),original.voted_for(),7).unwrap();
         assert_eq!(restored.term(),1);assert_eq!(restored.voted_for(),Some(a));assert_eq!(restored.commit_index(),7);
         assert_eq!(restored.leader(),None);assert_eq!(restored.record_vote(1,b),Err(ElectionError::NotCandidate));
     }

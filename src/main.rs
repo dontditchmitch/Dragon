@@ -5,6 +5,7 @@ mod coordination;
 mod core;
 mod diagnostics;
 mod hardware;
+mod intelligence;
 mod memory;
 mod network;
 mod peer_frame;
