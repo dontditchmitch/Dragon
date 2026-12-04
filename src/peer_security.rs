@@ -197,13 +197,61 @@ impl PeerSecurity {
 
     fn save_trust(&self, doc: &TrustDocument) -> Result<()> {
         let parent = self.trust_path.parent().context("trust registry has no parent directory")?;
-        let temp = parent.join("trusted-peers.toml.tmp");
         let content = toml::to_string_pretty(doc)?;
-        fs::write(&temp, content)?;
-        fs::rename(&temp, &self.trust_path)
-            .with_context(|| format!("replace trust registry {}", self.trust_path.display()))?;
-        Ok(())
+        // A unique, exclusively-created sibling avoids collisions and keeps
+        // replacement on the same filesystem.
+        let temp = parent.join(format!("trusted-peers.{}.tmp", Uuid::new_v4()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let result = (|| -> Result<()> {
+            let mut file = options.open(&temp)
+                .with_context(|| format!("create temporary trust registry {}", temp.display()))?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            replace_file(&temp, &self.trust_path)
+                .with_context(|| format!("replace trust registry {}", self.trust_path.display()))?;
+            #[cfg(unix)]
+            fs::File::open(parent)?.sync_all()
+                .with_context(|| format!("flush trust registry directory {}", parent.display()))?;
+            Ok(())
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        result
     }
+}
+
+
+#[cfg(not(windows))]
+fn replace_file(source: &Path, destination: &Path) -> Result<()> {
+    fs::rename(source, destination)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, destination: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_name: *const u16, new_name: *const u16, flags: u32) -> i32;
+    }
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+    // Unlike std::fs::rename, MoveFileExW supports replacing an existing file.
+    let succeeded = unsafe {
+        MoveFileExW(source_wide.as_ptr(), destination_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+    };
+    if succeeded == 0 {
+        return Err(std::io::Error::last_os_error()).context("Windows trust-registry replacement failed");
+    }
+    Ok(())
 }
 
 use sha2::Digest;
