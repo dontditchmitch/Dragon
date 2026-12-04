@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -28,6 +28,21 @@ impl Database {
                 voted_for TEXT,
                 commit_index INTEGER NOT NULL CHECK(commit_index >= 0)
              );
+             CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                origin_instance TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('system','user','assistant')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at);
              CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
                 scope TEXT NOT NULL CHECK(scope IN ('local','shared')),
@@ -105,6 +120,58 @@ impl Database {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn create_conversation(&self, title: &str) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now().to_rfc3339();
+        self.connection.execute(
+            "INSERT INTO conversations(id,title,created_at,updated_at) VALUES(?1,?2,?3,?3)",
+            params![id.to_string(), title, now],
+        )?;
+        Ok(id)
+    }
+
+    pub fn add_message(&self, conversation: Uuid, origin_instance: Uuid, role: &str, content: &str) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now().to_rfc3339();
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO messages(id,conversation_id,origin_instance,role,content,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id.to_string(), conversation.to_string(), origin_instance.to_string(), role, content, now],
+        )?;
+        transaction.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2",
+            params![now, conversation.to_string()])?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_message(&self, id: Uuid) -> Result<()> {
+        self.connection.execute("DELETE FROM messages WHERE id=?1", [id.to_string()])?;
+        Ok(())
+    }
+
+    pub fn load_messages(&self, conversation: Uuid, limit: usize) -> Result<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT role, content FROM (
+                SELECT role, content, created_at, rowid AS seq FROM messages
+                WHERE conversation_id=?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2
+             ) ORDER BY created_at, seq"
+        )?;
+        let rows = statement.query_map(params![conversation.to_string(), limit as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut messages = Vec::new();
+        for row in rows { messages.push(row?); }
+        Ok(messages)
+    }
+
+    pub fn latest_conversation(&self) -> Result<Option<Uuid>> {
+        let id: Option<String> = self.connection.query_row(
+            "SELECT id FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+            [], |row| row.get(0)
+        ).optional()?;
+        id.map(|value| Uuid::parse_str(&value).map_err(anyhow::Error::from)).transpose()
     }
 
     #[allow(dead_code)]

@@ -1,4 +1,5 @@
 mod app;
+mod assistant;
 mod backup;
 mod config;
 mod coordination;
@@ -50,7 +51,11 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(dragon_id = %identity.dragon_id, instance_id = %identity.instance_id,
         hostname = %identity.hostname, "Dragon initialized");
 
-    let app = app::DragonApp::new(identity, hardware, node, database, settings, peer_security);
+    // Dragon's own native model will implement LanguageModel. Until then, fail
+    // transparently rather than silently routing to a hosted or pretrained model.
+    let assistant = assistant::Assistant::new(&database, identity.instance_id, std::sync::Arc::new(assistant::NoModel))
+        .context("start assistant worker")?;
+    let app = app::DragonApp::new(identity, hardware, node, database, settings, peer_security, assistant);
     eframe::run_native("Dragon", eframe::NativeOptions::default(),
         Box::new(move |_cc| Ok(Box::new(app))))
         .map_err(|error| anyhow::anyhow!("Failed to start Dragon desktop interface: {error:?}"))?;

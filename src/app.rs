@@ -1,8 +1,9 @@
 use crate::{
-    config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
+    assistant::{Assistant, NoModel}, config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
 };
 use eframe::egui;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page { Overview, Assistant, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
@@ -14,15 +15,78 @@ pub struct DragonApp {
     database: Database,
     settings: Settings,
     peer_security: PeerSecurity,
+    assistant: Assistant,
     status: String,
     page: Page,
 }
 
 impl DragonApp {
     pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
-        database: Database, settings: Settings, peer_security: PeerSecurity) -> Self {
+        database: Database, settings: Settings, peer_security: PeerSecurity, assistant: Assistant) -> Self {
         Self { identity, hardware, node, database, settings,
-            peer_security, status: "Core initialized".into(), page: Page::Overview }
+            peer_security, assistant, status: "Core initialized".into(), page: Page::Overview }
+    }
+
+    fn assistant_page(&mut self, ui: &mut egui::Ui) {
+        self.assistant.poll(&self.database);
+        let busy = self.assistant.is_busy();
+        if busy {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        ui.heading("Assistant");
+        ui.label(format!("Model: {}", self.assistant.model_name()));
+        ui.separator();
+
+        let history_height = (ui.available_height() - 110.0).max(80.0);
+        egui::ScrollArea::vertical()
+            .max_height(history_height)
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if self.assistant.messages.is_empty() {
+                    ui.label("No messages yet.");
+                }
+                for message in &self.assistant.messages {
+                    ui.group(|ui| {
+                        ui.strong(message.role.label());
+                        ui.label(&message.content);
+                    });
+                }
+                if busy {
+                    ui.label("Dragon is thinking…");
+                }
+            });
+
+        if let Some(notice) = &self.assistant.notice {
+            ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice.as_str());
+        }
+        ui.separator();
+
+        let mut send_requested = false;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 90.0).max(120.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.assistant.input)
+                    .desired_rows(3)
+                    .desired_width(width)
+                    .hint_text("Message Dragon…"),
+            );
+            let can_send = !busy && !self.assistant.input.trim().is_empty();
+            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
+                send_requested = true;
+            }
+        });
+
+        if send_requested {
+            let text = std::mem::take(&mut self.assistant.input);
+            self.assistant.notice = None;
+            if let Err(error) = self.assistant.send(&self.database, &text) {
+                // Keep what the user typed so a rejected message is not lost.
+                self.assistant.input = text;
+                self.assistant.notice = Some(format!("{error:#}"));
+            }
+        }
     }
 
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
@@ -102,10 +166,14 @@ impl eframe::App for DragonApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.page == Page::Assistant {
+                self.assistant_page(ui);
+                return;
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 match self.page {
                     Page::Overview => self.overview(ui),
-                    Page::Assistant => Self::placeholder(ui, "Assistant", "Dragon's local conversation interface will be implemented here."),
+                    Page::Assistant => {},
                     Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
                     Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),
                     Page::Memory => Self::placeholder(ui, "Memory", "Shared and device-local memory browsing and management will appear here."),

@@ -78,3 +78,8 @@ cargo test --locked --all-targets
 A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions runs checks and tests on Windows and Ubuntu.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+
+## Assistant foundation
+
+Dragon now includes a local conversation interface, persistent conversation history, and a bounded model-agnostic inference worker. No model weights or external inference runtime are bundled yet; the interface reports that clearly. The intended backend is Dragon's own language model trained from scratch.
