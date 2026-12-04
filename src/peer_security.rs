@@ -411,8 +411,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
-    #[test]
     fn canonical_context_binds_dragon_and_installation_identity() {
         let dragon = Uuid::new_v4();
         let initiator = Uuid::new_v4();
@@ -421,16 +419,19 @@ mod tests {
         let key_b = [2u8; 32];
         let hash = [3u8; 32];
         let caps = vec!["memory.read".to_string()];
-        let make = |dragon_id, initiator_instance| SessionContext {
-            protocol_version: 1, dragon_id, initiator_instance,
+        let original_input = SessionContext {
+            protocol_version: 1, dragon_id: dragon, initiator_instance: initiator,
             responder_instance: responder, initiator_public_key: &key_a,
             responder_public_key: &key_b, capabilities: &caps, handshake_hash: &hash,
         };
-        let original = canonical_session_context(&make(dragon, initiator)).unwrap();
-        assert_ne!(original, canonical_session_context(&make(Uuid::new_v4(), initiator)).unwrap());
-        assert_ne!(original, canonical_session_context(&make(dragon, Uuid::new_v4())).unwrap());
+        let other_dragon_input = SessionContext { dragon_id: Uuid::new_v4(), ..original_input };
+        let other_initiator_input = SessionContext { initiator_instance: Uuid::new_v4(), ..original_input };
+        let original = canonical_session_context(&original_input).unwrap();
+        assert_ne!(original, canonical_session_context(&other_dragon_input).unwrap());
+        assert_ne!(original, canonical_session_context(&other_initiator_input).unwrap());
     }
 
+    #[test]
     fn canonical_context_sorts_capabilities_and_rejects_duplicates() {
         let dragon = Uuid::new_v4();
         let initiator = Uuid::new_v4();
@@ -440,17 +441,20 @@ mod tests {
         let hash = [3u8; 32];
         let first = vec!["memory.read".to_string(), "tasks.delegate".to_string()];
         let second = vec!["tasks.delegate".to_string(), "memory.read".to_string()];
-        let make = |caps: &[String]| SessionContext {
+        let first_input = SessionContext {
             protocol_version: 1, dragon_id: dragon, initiator_instance: initiator,
             responder_instance: responder, initiator_public_key: &key_a,
-            responder_public_key: &key_b, capabilities: caps, handshake_hash: &hash,
+            responder_public_key: &key_b, capabilities: &first, handshake_hash: &hash,
         };
-        assert_eq!(canonical_session_context(&make(&first)).unwrap(),
-                   canonical_session_context(&make(&second)).unwrap());
+        let second_input = SessionContext { capabilities: &second, ..first_input };
+        assert_eq!(canonical_session_context(&first_input).unwrap(),
+                   canonical_session_context(&second_input).unwrap());
         let duplicate = vec!["memory.read".to_string(), "memory.read".to_string()];
-        assert!(canonical_session_context(&make(&duplicate)).is_err());
+        let duplicate_input = SessionContext { capabilities: &duplicate, ..first_input };
+        assert!(canonical_session_context(&duplicate_input).is_err());
     }
 
+    #[test]
     fn session_signatures_are_bound_to_context_and_role() {
         let dir = temp_dir();
         let security = PeerSecurity::load_or_create(&dir, Uuid::new_v4(), Uuid::new_v4()).unwrap();
