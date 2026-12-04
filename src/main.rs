@@ -37,7 +37,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    let peer_security = peer_security::PeerSecurity::load_or_create(&paths.config, identity.dragon_id, identity.instance_id)?;\n    let node = network::NodeState::standalone_main(identity.clone());
+    let peer_security = peer_security::PeerSecurity::load_or_create(&paths.config, identity.dragon_id, identity.instance_id)?;
+    let node = network::NodeState::standalone_main(identity.clone());
     if let Err(error) = node.start_discovery(identity.clone()) {
         let message = format!("{error:#}");
         let _ = database.record_diagnostic("warning", "network", "Local discovery could not start", Some(&message));
