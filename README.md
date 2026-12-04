@@ -54,7 +54,7 @@ The scripts build the optimized release executable and launch it only after a su
 
 ## LAN discovery
 
-Dragon instances discover one another only when they share the same `dragon_id`; each installation must retain its own unique `instance_id`. Discovery uses IPv4 broadcast on UDP port `45872`. Private-network firewall rules and Wi-Fi client isolation can affect discovery. This discovery mechanism is unauthenticated and must not be treated as a trust boundary.
+Dragon instances discover one another only when they share the same `dragon_id`; each installation must retain its own unique `instance_id`. Discovery uses IPv4 broadcast on UDP port `45872`. Private-network firewall rules and Wi-Fi client isolation can affect discovery. This discovery mechanism is unauthenticated and must not be treated as a trust boundary. Peer identity code also provides role-separated Ed25519 signatures over caller-supplied canonical session context; it is not yet connected to a Noise transport, and does not by itself establish an encrypted or authenticated network session.
 
 ## Data and safety
 

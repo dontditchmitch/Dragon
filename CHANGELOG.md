@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Add role-separated Ed25519 session-context signing and verification helpers to prevent initiator/responder reflection; helpers are not yet wired to a Noise transport.
 - Add bounded peer-stream framing with a four-byte big-endian length prefix, strict 64 KiB maximum, and rejection of empty, oversized, and truncated frames. Framing is not encryption or authentication and is gated for use inside authenticated sessions only.
 - Specify a concrete Noise XX identity-binding state machine: complete the encrypted handshake, then require role-separated Ed25519 signatures over the final Noise transcript hash and canonical Dragon context before a session is authenticated.
 - Define fail-closed pairing gates, key separation, replay/reflection protections, and the required transport acceptance tests.

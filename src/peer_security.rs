@@ -33,6 +33,23 @@ struct TrustDocument {
     peers: BTreeMap<Uuid, TrustedPeer>,
 }
 
+/// Role labels prevent a valid peer-authentication signature from being reflected
+/// into the opposite side of the same handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerSessionRole {
+    Initiator,
+    Responder,
+}
+
+impl PeerSessionRole {
+    fn domain(self) -> &'static [u8] {
+        match self {
+            Self::Initiator => b"dragon-peer-auth-v1/initiator",
+            Self::Responder => b"dragon-peer-auth-v1/responder",
+        }
+    }
+}
+
 pub struct PeerSecurity {
     dragon_id: Uuid,
     instance_id: Uuid,
@@ -124,6 +141,32 @@ impl PeerSecurity {
     pub fn fingerprint(&self) -> String {
         let digest = sha2::Sha256::digest(self.signing_key.verifying_key().as_bytes());
         hex::encode(&digest[..8])
+    }
+
+    /// Sign a canonical handshake context with a role-separated domain.
+    /// The caller must include the protocol version, both installation identities,
+    /// both pinned Ed25519 keys, negotiated capabilities, and the final Noise
+    /// handshake hash in `context`.
+    pub fn sign_session_context(&self, role: PeerSessionRole, context: &[u8]) -> Vec<u8> {
+        self.signing_key.sign(&session_signature_message(role, context)).to_bytes().to_vec()
+    }
+
+    /// Verify a role-separated session-context signature against the already
+    /// pinned Ed25519 identity key. This alone does not approve or authorize a peer.
+    pub fn verify_session_context(
+        public_key_hex: &str,
+        role: PeerSessionRole,
+        context: &[u8],
+        signature: &[u8],
+    ) -> Result<()> {
+        let key_bytes = hex::decode(public_key_hex).context("peer public key is not valid hex")?;
+        let key_bytes: [u8; 32] = key_bytes.try_into()
+            .map_err(|_| anyhow::anyhow!("peer public key must contain exactly 32 bytes"))?;
+        let key = VerifyingKey::from_bytes(&key_bytes).context("invalid Ed25519 public key")?;
+        let signature = Signature::from_slice(signature).context("invalid Ed25519 signature encoding")?;
+        key.verify(&session_signature_message(role, context), &signature)
+            .context("peer session-context signature verification failed")?;
+        Ok(())
     }
 
     pub fn sign_challenge(&self, challenge: &[u8]) -> Vec<u8> {
@@ -297,6 +340,14 @@ fn replace_file(source: &Path, destination: &Path) -> Result<()> {
 
 use sha2::Digest;
 
+fn session_signature_message(role: PeerSessionRole, context: &[u8]) -> Vec<u8> {
+    let mut message = Vec::with_capacity(role.domain().len() + 8 + context.len());
+    message.extend_from_slice(role.domain());
+    message.extend_from_slice(&(context.len() as u64).to_be_bytes());
+    message.extend_from_slice(context);
+    message
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +358,25 @@ mod tests {
         let path = std::env::temp_dir().join(format!("dragon-peer-security-{stamp}"));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn session_signatures_are_bound_to_context_and_role() {
+        let dir = temp_dir();
+        let security = PeerSecurity::load_or_create(&dir, Uuid::new_v4(), Uuid::new_v4()).unwrap();
+        let context = b"canonical transcript-bound peer context";
+        let signature = security.sign_session_context(PeerSessionRole::Initiator, context);
+
+        PeerSecurity::verify_session_context(
+            &security.public_key_hex(), PeerSessionRole::Initiator, context, &signature
+        ).unwrap();
+        assert!(PeerSecurity::verify_session_context(
+            &security.public_key_hex(), PeerSessionRole::Responder, context, &signature
+        ).is_err());
+        assert!(PeerSecurity::verify_session_context(
+            &security.public_key_hex(), PeerSessionRole::Initiator, b"altered context", &signature
+        ).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
