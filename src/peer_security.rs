@@ -127,10 +127,21 @@ impl PeerSecurity {
                 // system CSPRNG. UUIDs have fixed version/variant bits and are not
                 // appropriate as a substitute for a 32-byte cryptographic seed.
                 let mut bytes = [0u8; 32];
-                getrandom::getrandom(&mut bytes)
-                    .map_err(|error| anyhow::anyhow!("obtain cryptographically secure peer identity key material: {error}"))?;
-                file.write_all(hex::encode(bytes).as_bytes())?;
-                file.sync_all()?;
+                let written = (|| -> Result<()> {
+                    getrandom::getrandom(&mut bytes)
+                        .map_err(|error| anyhow::anyhow!("obtain cryptographically secure peer identity key material: {error}"))?;
+                    file.write_all(hex::encode(bytes).as_bytes())?;
+                    file.sync_all()?;
+                    Ok(())
+                })();
+                if let Err(error) = written {
+                    // Never leave an empty or truncated key behind (for example after
+                    // a full disk): every later start would then fail on it. Close the
+                    // handle first so Windows allows the removal.
+                    drop(file);
+                    let _ = fs::remove_file(&key_path);
+                    return Err(error).context("write new private peer key");
+                }
                 SigningKey::from_bytes(&bytes)
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

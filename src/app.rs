@@ -203,7 +203,7 @@ impl eframe::App for DragonApp {
 
         egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Dragon 0.2.8 — Authenticated Peer Foundation");
+                ui.label(format!("Dragon {} — Authenticated Peer Foundation", env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("Local data • No cloud dependency");
                 });
