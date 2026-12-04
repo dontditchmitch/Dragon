@@ -1,4 +1,4 @@
-# Dragon 0.2.7
+# Dragon 0.2.8
 
 Dragon is an early Rust desktop foundation for a portable, local-first personal assistant. This release focuses on the desktop shell, local persistence, diagnostics and backups, stabilized LAN peer discovery, and the verification/cache foundations for signed updates.
 
@@ -13,9 +13,13 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 - Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, and a local cache for verified artifacts.
 - Windows PowerShell and Linux build-and-launch scripts.
 
-## 0.2.7 network-discovery notes
+## 0.2.8 peer-security foundation
 
-Discovery beacons are still unauthenticated announcements, not trusted connections. The current implementation supports one discovery listener per machine because it binds the fixed UDP port directly; running multiple Dragon processes on the same computer is not yet supported. Discovery is IPv4 broadcast only. Authenticated pairing, encrypted sessions, consensus, Main Body election, and shared-memory replication remain future work.
+Each installation now creates a persistent Ed25519 signing key stored separately in `config/peer-identity.key` (excluded from Git). The Network page displays a short public-key fingerprint and trusted-peer count. The local trust registry supports explicit fingerprint-confirmed approval and revocation, and the security module can sign and verify challenge messages. These are local primitives only: there is not yet an on-wire pairing protocol, encrypted session transport, or a UI approval flow. Do not treat discovered peers as trusted.
+
+## 0.2.8 network-discovery notes
+
+Discovery beacons are still unauthenticated announcements, not trusted connections. The current implementation supports one discovery listener per machine because it binds the fixed UDP port directly; running multiple Dragon processes on the same computer is not yet supported. Discovery is IPv4 broadcast only. An on-wire authenticated pairing protocol, encrypted sessions, consensus, Main Body election, and shared-memory replication remain future work.
 
 ## Important limitations
 
