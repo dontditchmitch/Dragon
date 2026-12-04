@@ -1,0 +1,361 @@
+//! Dragon's small, inspectable decoder-only Transformer reference model.
+//!
+//! This is a forward-pass implementation, not a trained assistant. It starts
+//! from deterministic random weights and therefore must not be presented as
+//! capable of useful language generation until a trained checkpoint exists.
+
+use super::{
+    model_config::{ModelConfig, ModelConfigError},
+    tensor::{Tensor2D, TensorError},
+    transformer::{rms_norm_scaled, TransformerBlockWeights},
+};
+use std::{cmp::Ordering, fmt};
+
+/// A conservative ceiling for the reference f32 model: 128 million parameters
+/// is approximately 512 MiB for weights alone. Training will need a separate,
+/// stricter memory budget for gradients and optimizer state.
+pub const MAX_REFERENCE_MODEL_PARAMETERS: u64 = 128_000_000;
+
+#[derive(Debug)]
+pub enum ModelError {
+    InvalidConfig(ModelConfigError),
+    Tensor(TensorError),
+    EmptySequence,
+    ContextExceeded { requested: usize, maximum: usize },
+    InvalidToken { token: u32, vocabulary: usize },
+    ParameterLimitExceeded { requested: u64, maximum: u64 },
+    AllocationSizeOverflow,
+}
+
+impl fmt::Display for ModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig(error) => write!(f, "invalid model configuration: {error}"),
+            Self::Tensor(error) => write!(f, "tensor operation failed: {error}"),
+            Self::EmptySequence => write!(f, "model input must contain at least one token"),
+            Self::ContextExceeded { requested, maximum } => {
+                write!(f, "requested context position {requested} exceeds model limit {maximum}")
+            }
+            Self::InvalidToken { token, vocabulary } => {
+                write!(f, "token ID {token} is outside vocabulary size {vocabulary}")
+            }
+            Self::ParameterLimitExceeded { requested, maximum } => write!(
+                f,
+                "model has {requested} parameters; reference CPU limit is {maximum}"
+            ),
+            Self::AllocationSizeOverflow => write!(f, "model allocation size overflow"),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+impl From<ModelConfigError> for ModelError {
+    fn from(error: ModelConfigError) -> Self {
+        Self::InvalidConfig(error)
+    }
+}
+
+impl From<TensorError> for ModelError {
+    fn from(error: TensorError) -> Self {
+        Self::Tensor(error)
+    }
+}
+
+/// A decoder-only Transformer with tied input/output token embeddings.
+pub struct DecoderModel {
+    config: ModelConfig,
+    token_embeddings: Tensor2D,
+    blocks: Vec<TransformerBlockWeights>,
+    final_norm: Vec<f32>,
+    parameter_count: u64,
+}
+
+impl DecoderModel {
+    /// Initialize a reproducible reference model. The seed is recorded by the
+    /// caller; no pretrained or downloaded weights are loaded.
+    pub fn new(config: ModelConfig, seed: u64) -> Result<Self, ModelError> {
+        config.validate()?;
+        let parameter_count = config.estimated_parameters()?;
+        if parameter_count > MAX_REFERENCE_MODEL_PARAMETERS {
+            return Err(ModelError::ParameterLimitExceeded {
+                requested: parameter_count,
+                maximum: MAX_REFERENCE_MODEL_PARAMETERS,
+            });
+        }
+
+        let embedding_count = config
+            .vocab_size
+            .checked_mul(config.hidden_size)
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        let mut embedding_values = Vec::new();
+        embedding_values
+            .try_reserve_exact(embedding_count)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+
+        let mut rng = DeterministicRng::new(seed);
+        let embedding_limit = 1.0 / (config.hidden_size as f32).sqrt();
+        for _ in 0..embedding_count {
+            embedding_values.push((rng.next_f32() * 2.0 - 1.0) * embedding_limit);
+        }
+        let token_embeddings =
+            Tensor2D::from_vec(config.vocab_size, config.hidden_size, embedding_values)?;
+
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(config.num_layers)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+        for layer in 0..config.num_layers {
+            let layer_seed = mix_seed(seed.wrapping_add(layer as u64));
+            blocks.push(TransformerBlockWeights::deterministic(
+                config.hidden_size,
+                config.intermediate_size,
+                config.num_attention_heads,
+                layer_seed,
+            )?);
+        }
+
+        Ok(Self {
+            final_norm: vec![1.0; config.hidden_size],
+            config,
+            token_embeddings,
+            blocks,
+            parameter_count,
+        })
+    }
+
+    pub fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+
+    pub fn parameter_count(&self) -> u64 {
+        self.parameter_count
+    }
+
+    /// Run the complete decoder forward pass and return [sequence, vocabulary]
+    /// next-token logits. position_offset supports callers that manage
+    /// positional offsets; this reference implementation recomputes the
+    /// supplied sequence and does not yet maintain a KV cache.
+    pub fn forward(
+        &self,
+        token_ids: &[u32],
+        position_offset: usize,
+    ) -> Result<Tensor2D, ModelError> {
+        if token_ids.is_empty() {
+            return Err(ModelError::EmptySequence);
+        }
+
+        let end_position = position_offset
+            .checked_add(token_ids.len())
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        if end_position > self.config.context_length {
+            return Err(ModelError::ContextExceeded {
+                requested: end_position,
+                maximum: self.config.context_length,
+            });
+        }
+
+        let hidden_size = self.config.hidden_size;
+        let embedding_count = token_ids
+            .len()
+            .checked_mul(hidden_size)
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        let mut embedded = Vec::new();
+        embedded
+            .try_reserve_exact(embedding_count)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+
+        for token in token_ids {
+            let token_index = *token as usize;
+            if token_index >= self.config.vocab_size {
+                return Err(ModelError::InvalidToken {
+                    token: *token,
+                    vocabulary: self.config.vocab_size,
+                });
+            }
+            let start = token_index * hidden_size;
+            embedded.extend_from_slice(
+                &self.token_embeddings.as_slice()[start..start + hidden_size],
+            );
+        }
+
+        let mut hidden = Tensor2D::from_vec(token_ids.len(), hidden_size, embedded)?;
+        for block in &self.blocks {
+            hidden = block.forward(&hidden, position_offset)?;
+        }
+        hidden = rms_norm_scaled(&hidden, &self.final_norm, 1e-5)?;
+
+        // Tied output projection: logits = hidden states × token embedding transpose.
+        let logit_count = token_ids
+            .len()
+            .checked_mul(self.config.vocab_size)
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        let mut logits = Vec::new();
+        logits
+            .try_reserve_exact(logit_count)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+        for row in 0..hidden.rows() {
+            for token in 0..self.config.vocab_size {
+                let embedding_start = token * hidden_size;
+                let mut dot = 0.0_f32;
+                for feature in 0..hidden_size {
+                    dot += hidden.get(row, feature).ok_or(TensorError::InvalidShape)?
+                        * self.token_embeddings.as_slice()[embedding_start + feature];
+                }
+                logits.push(dot);
+            }
+        }
+
+        Ok(Tensor2D::from_vec(
+            token_ids.len(),
+            self.config.vocab_size,
+            logits,
+        )?)
+    }
+
+    /// Select the highest-logit token at the final sequence position.
+    /// Sampling strategies are intentionally kept outside this reference core.
+    pub fn greedy_next_token(
+        &self,
+        token_ids: &[u32],
+        position_offset: usize,
+    ) -> Result<u32, ModelError> {
+        let logits = self.forward(token_ids, position_offset)?;
+        let row_start = (logits.rows() - 1) * logits.cols();
+        let row = &logits.as_slice()[row_start..row_start + logits.cols()];
+        let mut best_index = 0usize;
+        let mut best_value = f32::NEG_INFINITY;
+        for (index, value) in row.iter().enumerate() {
+            if value.total_cmp(&best_value) == Ordering::Greater {
+                best_index = index;
+                best_value = *value;
+            }
+        }
+        Ok(best_index as u32)
+    }
+}
+
+/// Small deterministic generator used only for reproducible initialization.
+struct DeterministicRng {
+    state: u64,
+}
+
+impl DeterministicRng {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: if seed == 0 {
+                0xA076_1D64_78BD_642F
+            } else {
+                seed
+            },
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        mix_seed(self.state)
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        let mantissa = (self.next_u64() >> 40) as u32;
+        mantissa as f32 / 16_777_216.0
+    }
+}
+
+fn mix_seed(mut value: u64) -> u64 {
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small_config() -> ModelConfig {
+        ModelConfig {
+            vocab_size: 300,
+            context_length: 8,
+            hidden_size: 8,
+            num_layers: 2,
+            num_attention_heads: 2,
+            intermediate_size: 12,
+        }
+    }
+
+    #[test]
+    fn full_forward_pass_returns_finite_sequence_logits() {
+        let model = DecoderModel::new(small_config(), 7).unwrap();
+        let logits = model.forward(&[1, 2, 3], 0).unwrap();
+        assert_eq!((logits.rows(), logits.cols()), (3, 300));
+        assert!(logits.as_slice().iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn initialization_and_forward_pass_are_deterministic() {
+        let first = DecoderModel::new(small_config(), 42).unwrap();
+        let second = DecoderModel::new(small_config(), 42).unwrap();
+        assert_eq!(
+            first.forward(&[4, 5, 6], 0).unwrap(),
+            second.forward(&[4, 5, 6], 0).unwrap()
+        );
+    }
+
+    #[test]
+    fn causal_forward_pass_does_not_change_prefix_logits() {
+        let model = DecoderModel::new(small_config(), 11).unwrap();
+        let prefix = model.forward(&[1, 2], 0).unwrap();
+        let extended = model.forward(&[1, 2, 3], 0).unwrap();
+        for row in 0..2 {
+            for column in 0..300 {
+                assert!(
+                    (prefix.get(row, column).unwrap() - extended.get(row, column).unwrap()).abs()
+                        < 1e-5
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn greedy_generation_returns_a_valid_vocabulary_id() {
+        let model = DecoderModel::new(small_config(), 13).unwrap();
+        let token = model.greedy_next_token(&[1, 2, 3], 0).unwrap();
+        assert!((token as usize) < model.config().vocab_size);
+    }
+
+    #[test]
+    fn rejects_empty_and_out_of_range_input() {
+        let model = DecoderModel::new(small_config(), 17).unwrap();
+        assert!(matches!(
+            model.forward(&[], 0),
+            Err(ModelError::EmptySequence)
+        ));
+        assert!(matches!(
+            model.forward(&[300], 0),
+            Err(ModelError::InvalidToken { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_context_overflow() {
+        let model = DecoderModel::new(small_config(), 19).unwrap();
+        assert!(matches!(
+            model.forward(&[1, 2, 3, 4, 5, 6, 7, 8, 9], 0),
+            Err(ModelError::ContextExceeded { .. })
+        ));
+        assert!(matches!(
+            model.forward(&[1, 2], 7),
+            Err(ModelError::ContextExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn refuses_models_above_the_reference_memory_ceiling() {
+        let mut config = small_config();
+        config.vocab_size = 100_000_000;
+        assert!(matches!(
+            DecoderModel::new(config, 23),
+            Err(ModelError::ParameterLimitExceeded { .. })
+        ));
+    }
+}
