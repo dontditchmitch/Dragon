@@ -270,7 +270,8 @@ mod tests {
 
         // A new key claiming the same installation UUID must not silently replace
         // the public key already pinned in the local trust registry.
-        let replacement = PeerSecurity::load_or_create(&temp_dir(), dragon, instance).unwrap();
+        let dir_replacement = temp_dir();
+        let replacement = PeerSecurity::load_or_create(&dir_replacement, dragon, instance).unwrap();
         let replacement_identity = PeerIdentity {
             dragon_id: dragon,
             instance_id: instance,
@@ -284,6 +285,7 @@ mod tests {
 
         fs::remove_dir_all(dir_a).unwrap();
         fs::remove_dir_all(dir_b).unwrap();
+        fs::remove_dir_all(dir_replacement).unwrap();
     }
 
     #[test]
