@@ -64,6 +64,10 @@ pub fn canonical_session_context(input: &SessionContext<'_>) -> Result<Vec<u8>> 
     let mut out = Vec::with_capacity(160 + capabilities.iter().map(String::len).sum::<usize>());
     out.extend_from_slice(b"dragon-peer-auth-v1");
     out.extend_from_slice(&input.protocol_version.to_be_bytes());
+    // This release supports one suite; bind its exact identifier to prevent downgrade ambiguity.
+    let suite = b"Noise_XX_25519_ChaChaPoly_BLAKE2s";
+    out.extend_from_slice(&(suite.len() as u16).to_be_bytes());
+    out.extend_from_slice(suite);
     out.extend_from_slice(input.dragon_id.as_bytes());
     out.extend_from_slice(input.initiator_instance.as_bytes());
     out.extend_from_slice(input.responder_instance.as_bytes());
@@ -408,6 +412,25 @@ mod tests {
 
     #[test]
     #[test]
+    #[test]
+    fn canonical_context_binds_dragon_and_installation_identity() {
+        let dragon = Uuid::new_v4();
+        let initiator = Uuid::new_v4();
+        let responder = Uuid::new_v4();
+        let key_a = [1u8; 32];
+        let key_b = [2u8; 32];
+        let hash = [3u8; 32];
+        let caps = vec!["memory.read".to_string()];
+        let make = |dragon_id, initiator_instance| SessionContext {
+            protocol_version: 1, dragon_id, initiator_instance,
+            responder_instance: responder, initiator_public_key: &key_a,
+            responder_public_key: &key_b, capabilities: &caps, handshake_hash: &hash,
+        };
+        let original = canonical_session_context(&make(dragon, initiator)).unwrap();
+        assert_ne!(original, canonical_session_context(&make(Uuid::new_v4(), initiator)).unwrap());
+        assert_ne!(original, canonical_session_context(&make(dragon, Uuid::new_v4())).unwrap());
+    }
+
     fn canonical_context_sorts_capabilities_and_rejects_duplicates() {
         let dragon = Uuid::new_v4();
         let initiator = Uuid::new_v4();
