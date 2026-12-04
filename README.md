@@ -7,6 +7,7 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 - Native desktop dashboard built with `eframe`/`egui`.
 - Local configuration and per-installation identity.
 - SQLite-backed memory/task/diagnostic storage.
+- Assistant page with persisted conversations and a bounded inference queue. No language model is bundled or loadable yet, so sending a message reports that plainly instead of answering.
 - Startup diagnostics and crash-report logging.
 - Automatic local database/configuration backups with integrity checking and retention.
 - IPv4 UDP LAN discovery for installations sharing the same `dragon_id` (UDP port 45872), with live peer-count refresh, visible beacon-send errors, and stricter beacon validation.

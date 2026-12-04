@@ -1,4 +1,5 @@
 mod app;
+mod assistant;
 mod backup;
 mod config;
 mod core;
@@ -48,7 +49,12 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(dragon_id = %identity.dragon_id, instance_id = %identity.instance_id,
         hostname = %identity.hostname, "Dragon initialized");
 
-    let app = app::DragonApp::new(identity, hardware, node, database, settings, peer_security);
+    // No language model can be loaded yet, so the assistant starts with a backend
+    // that says so; a real backend only has to implement `LanguageModel`.
+    let assistant = assistant::Assistant::new(&database, identity.instance_id, std::sync::Arc::new(assistant::NoModel))
+        .context("start the assistant")?;
+
+    let app = app::DragonApp::new(identity, hardware, node, database, settings, peer_security, assistant);
     eframe::run_native("Dragon", eframe::NativeOptions::default(),
         Box::new(move |_cc| Ok(Box::new(app))))
         .map_err(|error| anyhow::anyhow!("Failed to start Dragon desktop interface: {error:?}"))?;

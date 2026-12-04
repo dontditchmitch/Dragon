@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Assistant foundation: the Assistant page now has a working conversation view and message box. There is still no language model; sending a message reports that none is configured.
+- Add `LanguageModel`, a model-agnostic generation interface, and one inference worker fed by a bounded queue (depth 4) so a slow model cannot build a backlog. A backend that panics fails that request instead of killing the worker.
+- Persist conversations and messages in SQLite. Messages are insert-only, keyed by UUID and tagged with the writing installation, so histories can later be merged across installations as a union.
+- Trim history to a character budget before each request, and format prompts as ChatML with forged control tokens in message text neutralized. The budget and token limit are fixed placeholders until they are derived from the model and hardware.
 - Bind the selected Noise XX cipher suite identifier into the canonical peer-authentication context to prevent suite/downgrade ambiguity.
 - Add deterministic, length-delimited canonical peer session-context encoding with sorted capabilities and strict validation of protocol version, peer identities, capability bounds, and 32-byte handshake hash.
 - Add role-separated Ed25519 session-context signing and verification helpers to prevent initiator/responder reflection; helpers are not yet wired to a Noise transport.
