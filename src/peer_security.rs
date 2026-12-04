@@ -385,7 +385,7 @@ fn load_or_create_noise_static_key(config_dir: &Path) -> Result<([u8; 32], [u8; 
  #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
  let private=match o.open(&path) {
   Ok(mut f)=>{ let mut k=[0u8;32]; let r=(||->Result<()> { getrandom::getrandom(&mut k).map_err(|e|anyhow::anyhow!("obtain Noise key from OS CSPRNG: {e}"))?; f.write_all(hex::encode(k).as_bytes())?; f.sync_all()?; Ok(()) })(); if let Err(e)=r { drop(f); let _=fs::remove_file(&path); return Err(e); } k },
-  Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{ let m=fs::symlink_metadata(&path)?; if !m.file_type().is_file()||m.len()!=64 { bail!("Noise static key must be a regular 64-byte hex file"); } let mut found=None; for n in 0..80 { let s=fs::read_to_string(&path)?; if s.len()==64 { let b=hex::decode(s).context("invalid Noise key hex")?; found=Some(<[u8;32]>::try_from(b).map_err(|_|anyhow::anyhow!("Noise key must be 32 bytes"))?); break; } if n<79 { std::thread::sleep(std::time::Duration::from_millis(25)); } } found.context("concurrent Noise key creation incomplete after two seconds")? },
+  Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{ let m=fs::symlink_metadata(&path)?; if !m.file_type().is_file()||m.len()>64 { bail!("Noise static key must be a regular file no larger than 64 bytes"); } let mut found=None; for n in 0..80 { let s=fs::read_to_string(&path)?; if s.len()==64 { let b=hex::decode(s).context("invalid Noise key hex")?; found=Some(<[u8;32]>::try_from(b).map_err(|_|anyhow::anyhow!("Noise key must be 32 bytes"))?); break; } if n<79 { std::thread::sleep(std::time::Duration::from_millis(25)); } } found.context("concurrent Noise key creation incomplete after two seconds")? },
   Err(e)=>return Err(e).context("create Noise static key file"),
  };
  #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&path,fs::Permissions::from_mode(0o600))?; }
@@ -394,6 +394,7 @@ fn load_or_create_noise_static_key(config_dir: &Path) -> Result<([u8; 32], [u8; 
 
 #[cfg(test)] mod noise_key_tests { use super::*;
  #[test] fn noise_key_persists() { let d=std::env::temp_dir().join(format!("dragon-noise-{}",Uuid::new_v4())); fs::create_dir_all(&d).unwrap(); let a=load_or_create_noise_static_key(&d).unwrap(); let b=load_or_create_noise_static_key(&d).unwrap(); assert_eq!(a,b); assert_eq!(fs::metadata(d.join("noise-static.key")).unwrap().len(),64); fs::remove_dir_all(d).unwrap(); }
+ #[test] fn concurrent_noise_key_creation_converges() { let d=std::env::temp_dir().join(format!("dragon-noise-race-{}",Uuid::new_v4())); fs::create_dir_all(&d).unwrap(); let gate=std::sync::Arc::new(std::sync::Barrier::new(8)); let jobs:Vec<_>=(0..8).map(|_|{let d=d.clone();let g=gate.clone();std::thread::spawn(move||{g.wait();load_or_create_noise_static_key(&d).unwrap().1})}).collect(); let keys:Vec<_>=jobs.into_iter().map(|j|j.join().unwrap()).collect(); assert!(keys.iter().all(|k|k==&keys[0])); fs::remove_dir_all(d).unwrap(); }
  #[test] fn malformed_noise_key_fails_closed() { let d=std::env::temp_dir().join(format!("dragon-noise-bad-{}",Uuid::new_v4())); fs::create_dir_all(&d).unwrap(); fs::write(d.join("noise-static.key"),"bad").unwrap(); assert!(load_or_create_noise_static_key(&d).is_err()); fs::remove_dir_all(d).unwrap(); }
 }
 #[cfg(not(windows))]
