@@ -55,12 +55,12 @@ impl PeerSecurity {
         }
         let signing_key = match key_options.open(&key_path) {
             Ok(mut file) => {
-                // UUID v4 obtains randomness from the operating system. Two independent
-                // UUIDs provide ample seed entropy; the UUID version/variant bits are
-                // fixed, so the resulting seed is not claimed to contain 256 random bits.
+                // Generate the full Ed25519 seed directly from the operating
+                // system CSPRNG. UUIDs have fixed version/variant bits and are not
+                // appropriate as a substitute for a 32-byte cryptographic seed.
                 let mut bytes = [0u8; 32];
-                bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-                bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+                getrandom::getrandom(&mut bytes)
+                    .context("obtain cryptographically secure peer identity key material")?;
                 file.write_all(hex::encode(bytes).as_bytes())?;
                 file.sync_all()?;
                 SigningKey::from_bytes(&bytes)
