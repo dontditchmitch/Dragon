@@ -6,13 +6,6 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsensusHardState { pub term: u64, pub voted_for: Option<Uuid>, pub commit_index: u64 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ConsensusStoreError {
-    #[error("consensus term cannot move backwards")] TermRegression,
-    #[error("commit index cannot move backwards")] CommitRegression,
-    #[error("a node cannot vote for two candidates in one term")] DoubleVote,
-}
-
 pub struct Database { connection: Connection }
 
 impl Database {
@@ -62,6 +55,55 @@ impl Database {
                 updated_at TEXT NOT NULL
              );"
         )?;
+        Ok(())
+    }
+
+
+    /// Load durable consensus term, vote, and commit index for this Dragon identity.
+    pub fn load_consensus_state(&self, dragon_id: Uuid) -> Result<ConsensusHardState> {
+        match self.connection.query_row(
+            "SELECT term, voted_for, commit_index FROM consensus_hard_state WHERE dragon_id=?1",
+            [dragon_id.to_string()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?)),
+        ) {
+            Ok((term, voted_for, commit_index)) => Ok(ConsensusHardState {
+                term: u64::try_from(term)?,
+                voted_for: voted_for.map(|value| Uuid::parse_str(&value)).transpose()?,
+                commit_index: u64::try_from(commit_index)?,
+            }),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(ConsensusHardState { term: 0, voted_for: None, commit_index: 0 }),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Atomically persist consensus hard state with monotonicity and vote invariants.
+    pub fn save_consensus_state(&self, dragon_id: Uuid, next: &ConsensusHardState) -> Result<()> {
+        let term = i64::try_from(next.term)?;
+        let commit_index = i64::try_from(next.commit_index)?;
+        let tx = self.connection.unchecked_transaction()?;
+        match tx.query_row(
+            "SELECT term, voted_for, commit_index FROM consensus_hard_state WHERE dragon_id=?1",
+            [dragon_id.to_string()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?)),
+        ) {
+            Ok((old_term, old_vote, old_commit)) => {
+                anyhow::ensure!(term >= old_term, "consensus term cannot move backwards");
+                anyhow::ensure!(commit_index >= old_commit, "commit index cannot move backwards");
+                if term == old_term {
+                    let new_vote = next.voted_for.map(|id| id.to_string());
+                    anyhow::ensure!(old_vote.is_none() || old_vote == new_vote,
+                        "a node cannot vote for two candidates in one term");
+                }
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {},
+            Err(error) => return Err(error.into()),
+        }
+        tx.execute(
+            "INSERT INTO consensus_hard_state(dragon_id,term,voted_for,commit_index) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(dragon_id) DO UPDATE SET term=excluded.term,voted_for=excluded.voted_for,commit_index=excluded.commit_index",
+            params![dragon_id.to_string(), term, next.voted_for.map(|id| id.to_string()), commit_index],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
