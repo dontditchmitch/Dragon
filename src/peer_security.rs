@@ -1,0 +1,238 @@
+//! Local cryptographic identity and explicit trust registry.
+//! This module does not open network sessions; it provides the primitives that
+//! a future authenticated transport must call before accepting a peer.
+use anyhow::{bail, Context, Result};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PeerIdentity {
+    pub dragon_id: Uuid,
+    pub instance_id: Uuid,
+    pub hostname: String,
+    /// Hex-encoded 32-byte Ed25519 public key.
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrustedPeer {
+    pub identity: PeerIdentity,
+    pub approved_at: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct TrustDocument {
+    version: u32,
+    peers: BTreeMap<Uuid, TrustedPeer>,
+}
+
+pub struct PeerSecurity {
+    dragon_id: Uuid,
+    instance_id: Uuid,
+    signing_key: SigningKey,
+    trust_path: PathBuf,
+}
+
+impl PeerSecurity {
+    /// Load or create the installation key. The private key is stored separately
+    /// from the shareable identity and must never be copied to another installation.
+    pub fn load_or_create(config_dir: &Path, dragon_id: Uuid, instance_id: Uuid) -> Result<Self> {
+        fs::create_dir_all(config_dir)?;
+        let key_path = config_dir.join("peer-identity.key");
+        let signing_key = if key_path.exists() {
+            let raw = fs::read_to_string(&key_path)
+                .with_context(|| format!("read private peer key {}", key_path.display()))?;
+            let bytes = hex::decode(raw.trim()).context("peer private key is not valid hex")?;
+            let bytes: [u8; 32] = bytes.try_into()
+                .map_err(|_| anyhow::anyhow!("peer private key must contain exactly 32 bytes"))?;
+            SigningKey::from_bytes(&bytes)
+        } else {
+            // UUID v4 uses the operating system's cryptographically secure RNG.
+            let mut bytes = [0u8; 32];
+            bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+            bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+            let key = SigningKey::from_bytes(&bytes);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&key_path)
+                .with_context(|| format!("create private peer key {}", key_path.display()))?;
+            file.write_all(hex::encode(bytes).as_bytes())?;
+            file.sync_all()?;
+            #[cfg(windows)]
+            {
+                // Windows inherits the user's directory ACL; callers should keep
+                // the config directory private to the current account.
+            }
+            key
+        };
+        Ok(Self {
+            dragon_id,
+            instance_id,
+            signing_key,
+            trust_path: config_dir.join("trusted-peers.toml"),
+        })
+    }
+
+    pub fn public_key_hex(&self) -> String {
+        hex::encode(self.signing_key.verifying_key().to_bytes())
+    }
+
+    pub fn fingerprint(&self) -> String {
+        let digest = sha2::Sha256::digest(self.signing_key.verifying_key().as_bytes());
+        hex::encode(&digest[..8])
+    }
+
+    pub fn sign_challenge(&self, challenge: &[u8]) -> Vec<u8> {
+        self.signing_key.sign(challenge).to_bytes().to_vec()
+    }
+
+    pub fn verify_challenge(public_key_hex: &str, challenge: &[u8], signature: &[u8]) -> Result<()> {
+        let key_bytes = hex::decode(public_key_hex).context("peer public key is not valid hex")?;
+        let key_bytes: [u8; 32] = key_bytes.try_into()
+            .map_err(|_| anyhow::anyhow!("peer public key must contain exactly 32 bytes"))?;
+        let key = VerifyingKey::from_bytes(&key_bytes).context("invalid Ed25519 public key")?;
+        let signature = Signature::from_slice(signature).context("invalid Ed25519 signature encoding")?;
+        key.verify(challenge, &signature).context("peer challenge signature verification failed")?;
+        Ok(())
+    }
+
+    /// Approve a peer only after the user has independently confirmed its identity
+    /// and fingerprint. Discovery alone must never call this method.
+    pub fn approve_peer(&self, identity: PeerIdentity, user_confirmed_fingerprint: &str) -> Result<()> {
+        if identity.dragon_id != self.dragon_id {
+            bail!("cannot pair a peer belonging to a different Dragon identity");
+        }
+        if identity.instance_id == self.instance_id {
+            bail!("cannot pair this installation with itself");
+        }
+        let key_bytes = hex::decode(&identity.public_key).context("peer public key is not valid hex")?;
+        let key_bytes: [u8; 32] = key_bytes.try_into()
+            .map_err(|_| anyhow::anyhow!("peer public key must contain exactly 32 bytes"))?;
+        let key = VerifyingKey::from_bytes(&key_bytes).context("invalid peer Ed25519 public key")?;
+        let fingerprint = hex::encode(&sha2::Sha256::digest(key.as_bytes())[..8]);
+        if !fingerprint.eq_ignore_ascii_case(user_confirmed_fingerprint.trim()) {
+            bail!("peer fingerprint does not match the fingerprint explicitly confirmed by the user");
+        }
+        let mut doc = self.load_trust()?;
+        doc.version = 1;
+        doc.peers.insert(identity.instance_id, TrustedPeer {
+            identity,
+            approved_at: chrono::Utc::now().to_rfc3339(),
+        });
+        self.save_trust(&doc)
+    }
+
+    pub fn revoke_peer(&self, instance_id: Uuid) -> Result<bool> {
+        let mut doc = self.load_trust()?;
+        let removed = doc.peers.remove(&instance_id).is_some();
+        if removed { self.save_trust(&doc)?; }
+        Ok(removed)
+    }
+
+    pub fn trusted_peers(&self) -> Result<Vec<TrustedPeer>> {
+        Ok(self.load_trust()?.peers.into_values().collect())
+    }
+
+    pub fn is_trusted(&self, instance_id: Uuid, public_key_hex: &str) -> Result<bool> {
+        Ok(self.load_trust()?.peers.get(&instance_id)
+            .map(|peer| peer.identity.public_key.eq_ignore_ascii_case(public_key_hex))
+            .unwrap_or(false))
+    }
+
+    fn load_trust(&self) -> Result<TrustDocument> {
+        if !self.trust_path.exists() { return Ok(TrustDocument::default()); }
+        let raw = fs::read_to_string(&self.trust_path)
+            .with_context(|| format!("read trust registry {}", self.trust_path.display()))?;
+        let doc: TrustDocument = toml::from_str(&raw).context("invalid trusted-peers.toml")?;
+        if doc.version > 1 { bail!("trusted-peer registry version is newer than this Dragon build"); }
+        Ok(doc)
+    }
+
+    fn save_trust(&self, doc: &TrustDocument) -> Result<()> {
+        let parent = self.trust_path.parent().context("trust registry has no parent directory")?;
+        let temp = parent.join("trusted-peers.toml.tmp");
+        let content = toml::to_string_pretty(doc)?;
+        fs::write(&temp, content)?;
+        fs::rename(&temp, &self.trust_path)
+            .with_context(|| format!("replace trust registry {}", self.trust_path.display()))?;
+        Ok(())
+    }
+}
+
+use sha2::Digest;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir() -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("dragon-peer-security-{stamp}"));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn persistent_key_survives_reload_and_signs_challenge() {
+        let dir = temp_dir();
+        let dragon = Uuid::new_v4();
+        let instance = Uuid::new_v4();
+        let first = PeerSecurity::load_or_create(&dir, dragon, instance).unwrap();
+        let public = first.public_key_hex();
+        let signature = first.sign_challenge(b"pairing challenge");
+        PeerSecurity::verify_challenge(&public, b"pairing challenge", &signature).unwrap();
+        let second = PeerSecurity::load_or_create(&dir, dragon, instance).unwrap();
+        assert_eq!(public, second.public_key_hex());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pairing_requires_matching_user_confirmed_fingerprint() {
+        let dir_a = temp_dir();
+        let dir_b = temp_dir();
+        let dragon = Uuid::new_v4();
+        let a = PeerSecurity::load_or_create(&dir_a, dragon, Uuid::new_v4()).unwrap();
+        let b_id = Uuid::new_v4();
+        let b = PeerSecurity::load_or_create(&dir_b, dragon, b_id).unwrap();
+        let identity = PeerIdentity {
+            dragon_id: dragon,
+            instance_id: b_id,
+            hostname: "test-peer".into(),
+            public_key: b.public_key_hex(),
+        };
+        assert!(a.approve_peer(identity.clone(), "wrong-fingerprint").is_err());
+        a.approve_peer(identity.clone(), &b.fingerprint()).unwrap();
+        assert!(a.is_trusted(b_id, &identity.public_key).unwrap());
+        assert!(a.revoke_peer(b_id).unwrap());
+        assert!(!a.is_trusted(b_id, &identity.public_key).unwrap());
+        fs::remove_dir_all(dir_a).unwrap();
+        fs::remove_dir_all(dir_b).unwrap();
+    }
+
+    #[test]
+    fn refuses_different_dragon_identity() {
+        let dir = temp_dir();
+        let security = PeerSecurity::load_or_create(&dir, Uuid::new_v4(), Uuid::new_v4()).unwrap();
+        let other = PeerIdentity {
+            dragon_id: Uuid::new_v4(),
+            instance_id: Uuid::new_v4(),
+            hostname: "other".into(),
+            public_key: security.public_key_hex(),
+        };
+        assert!(security.approve_peer(other, &security.fingerprint()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
