@@ -70,6 +70,9 @@ impl eframe::App for DragonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
+        // egui only redraws on input; without this, peer counts, discovery status
+        // and peer expiry would stay frozen until the mouse moves.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("🐉 Dragon");
@@ -119,8 +122,8 @@ impl eframe::App for DragonApp {
                         ui.label(format!("Trusted peers: {}", self.peer_security.trusted_peers().map(|peers| peers.len()).unwrap_or(0)));
                         ui.label("Pairing is not automatic. A future pairing workflow will require explicit fingerprint confirmation.");
                         ui.add_space(12.0);
-                        ui.heading(format!("Discovered peers ({})", self.node.peers().len()));
                         let peers = self.node.peers();
+                        ui.heading(format!("Discovered peers ({})", peers.len()));
                         if peers.is_empty() { ui.label("No matching Dragon installations discovered yet."); }
                         for peer in peers {
                             ui.group(|ui| {

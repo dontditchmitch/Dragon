@@ -15,7 +15,7 @@ pub fn initialize(log_dir: &Path) -> Result<tracing_appender::non_blocking::Work
     let crash_dir = log_dir.to_path_buf();
     std::panic::set_hook(Box::new(move |info| {
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-        let report = format!("Dragon crash report\\nTime: {}\\nPanic: {}\\n", chrono::Utc::now().to_rfc3339(), info);
+        let report = format!("Dragon crash report\nTime: {}\nPanic: {}\n", chrono::Utc::now().to_rfc3339(), info);
         let _ = fs::write(crash_dir.join(format!("crash-{stamp}.txt")), report);
         eprintln!("{info}");
     }));
