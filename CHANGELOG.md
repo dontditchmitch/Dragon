@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- Write trust-registry updates through unique, exclusively created temporary files.
+- Flush temporary data before replacement and the containing directory on Unix.
+- Use Windows replace-existing file semantics for repeated trust approvals and revocations.
+- Restrict temporary registry files to owner read/write on Unix and clean up failed writes.
+
+
 ## 0.2.8 — Authenticated Peer Foundation
 - Harden concurrent identity-key creation so an existing per-installation key is never overwritten; apply restrictive Unix permissions at file creation and on load.
 - Bound trust-registry reads to 1 MiB and reject non-regular files, malformed public keys, and mismatched registry/installation IDs.
