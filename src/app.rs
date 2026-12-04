@@ -1,9 +1,8 @@
 use crate::{
-    assistant::{Assistant, NoModel}, config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
+    assistant::Assistant, config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
 };
 use eframe::egui;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page { Overview, Assistant, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }

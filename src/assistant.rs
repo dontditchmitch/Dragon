@@ -112,28 +112,8 @@ pub fn fit_to_budget(messages: &[ChatMessage], budget_chars: usize) -> Vec<ChatM
     kept
 }
 
-/// Break up anything that looks like a ChatML control token so message text
-/// cannot forge a turn boundary (for example a user pasting a fake system turn).
-fn neutralize_control_tokens(text: &str) -> String {
-    text.replace("<|", "< |")
-}
-
-/// Format a conversation as ChatML and open an assistant turn for the model to
-/// complete. Different models expect different templates; this is the first one.
-/// Not called until a real model backend exists.
-#[allow(dead_code)]
-pub fn format_chatml(messages: &[ChatMessage]) -> String {
-    let mut prompt = String::new();
-    for message in messages {
-        prompt.push_str("<|im_start|>");
-        prompt.push_str(message.role.as_str());
-        prompt.push('\n');
-        prompt.push_str(&neutralize_control_tokens(&message.content));
-        prompt.push_str("<|im_end|>\n");
-    }
-    prompt.push_str("<|im_start|>assistant\n");
-    prompt
-}
+/// Prompt serialization is intentionally delegated to the selected model backend.
+/// This keeps tokenizer-specific control tokens out of shared conversation logic.
 
 struct Job {
     id: u64,
