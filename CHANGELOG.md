@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7 — Network Discovery Stabilization
+- Refresh the connected-installation count from the live peer list during UI updates.
+- Surface UDP beacon send failures in the Network status panel instead of silently ignoring them.
+- Centralize beacon decoding and reject malformed payloads, mismatched Dragon identities, self-announcements, empty/oversized hostnames, and unsupported protocol versions.
+- Add focused tests for malformed, mismatched, self, unsupported-protocol, and valid peer beacons.
+- Correct the Overview text so standalone mode is not mislabeled as an elected Main Body.
+
 ## 0.2.6 — Distributed Update Foundation
 - Added a local cache for signed manifests and packages that have already passed signature and SHA-256 verification.
 - Added platform-target validation before an artifact is retained for this installation.
