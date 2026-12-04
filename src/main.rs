@@ -1,0 +1,54 @@
+mod app;
+mod backup;
+mod config;
+mod core;
+mod diagnostics;
+mod hardware;
+mod memory;
+mod network;
+mod updater;
+mod update_cache;
+
+use anyhow::Context;
+
+fn main() -> anyhow::Result<()> {
+    let paths = config::AppPaths::discover()?;
+    paths.ensure()?;
+    let _log_guard = diagnostics::initialize(&paths.logs)
+        .context("initialize Dragon diagnostics")?;
+
+    tracing::info!("Dragon startup beginning");
+    let settings = config::Settings::load_or_create(&paths)?;
+    let identity = core::Identity::load_or_create(&paths)?;
+    let hardware = hardware::HardwareSnapshot::detect();
+
+    let database = memory::Database::open(&paths.database)?;
+    database.initialize()?;
+
+    let backups = backup::BackupManager::new(&paths);
+    match backups.run_if_due(&paths, &database) {
+        Ok(Some(path)) => tracing::info!(backup = %path.display(), "automatic backup completed"),
+        Ok(None) => tracing::debug!("automatic backup not due"),
+        Err(error) => {
+            let message = format!("{error:#}");
+            let _ = database.record_diagnostic("error", "backup", "Automatic backup failed", Some(&message));
+            tracing::error!(error = %message, "automatic backup failed");
+        }
+    }
+
+    let node = network::NodeState::standalone_main(identity.clone());
+    if let Err(error) = node.start_discovery(identity.clone()) {
+        let message = format!("{error:#}");
+        let _ = database.record_diagnostic("warning", "network", "Local discovery could not start", Some(&message));
+        tracing::warn!(error = %message, "local discovery unavailable");
+    }
+    tracing::info!(dragon_id = %identity.dragon_id, instance_id = %identity.instance_id,
+        hostname = %identity.hostname, "Dragon initialized");
+
+    let app = app::DragonApp::new(identity, hardware, node, database, settings);
+    eframe::run_native("Dragon", eframe::NativeOptions::default(),
+        Box::new(move |_cc| Ok(Box::new(app))))
+        .map_err(|error| anyhow::anyhow!("Failed to start Dragon desktop interface: {error:?}"))?;
+
+    Ok(())
+}
