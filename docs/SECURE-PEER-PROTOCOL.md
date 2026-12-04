@@ -28,7 +28,7 @@ Do not expose peer application services or accept commands based on discovery be
 
 Use a reviewed Noise protocol implementation rather than designing a bespoke encryption handshake. The implementation must select and pin one supported Noise suite, use fresh cryptographically secure ephemeral keys per session, and bind the handshake to a canonical Dragon context.
 
-The existing Ed25519 signing key is an identity/signature key. Do not reinterpret or reuse its raw bytes as an X25519/Noise static-DH key. The handshake must cryptographically bind the Noise static identity to the Ed25519 identity that the user approved. The exact binding construction must be reviewed and covered by cross-implementation test vectors before shipping.
+The existing Ed25519 signing key is an identity/signature key. Do not reinterpret or reuse its raw bytes as an X25519/Noise static-DH key. Dragon's detailed identity-binding construction is specified in [NOISE-IDENTITY-BINDING.md](NOISE-IDENTITY-BINDING.md): complete Noise XX, then require both peers to sign the final handshake hash plus a canonical, role-separated Dragon context inside the provisional encrypted channel. No application service is available until both signatures and both pairing approvals have succeeded.
 
 The authenticated context must include at minimum:
 

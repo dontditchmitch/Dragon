@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Specify a concrete Noise XX identity-binding state machine: complete the encrypted handshake, then require role-separated Ed25519 signatures over the final Noise transcript hash and canonical Dragon context before a session is authenticated.
+- Define fail-closed pairing gates, key separation, replay/reflection protections, and the required transport acceptance tests.
 - Serialize trust-registry approval and revocation transactions with an OS-backed file lock that is released automatically when a process exits.
 - Add a concurrent-approval regression test proving updates from multiple processes/threads are not lost.
 - Retry bounded incomplete reads when another process is creating the installation key; fail closed if the key is not complete within two seconds.
@@ -36,8 +38,4 @@
 - Added platform-target validation before an artifact is retained for this installation.
 - Added update channel validation and a 2 GiB package-size safety limit.
 - Preserved the signed update verification engine from 0.2.5.
-- Peer-to-peer serving and installation remain gated until authenticated encrypted peer transport and rollback-safe platform installers are available.
-
-## 0.2.5 — Update Infrastructure
-- Added Ed25519 manifest verification and SHA-256 package verification.
-- Added HTTPS-only manifest and package retrieval.
+- Peer-to-peer serving and installation remain gated until authenticated encrypted peer transport and rollback-safe platform installers are implemented.
