@@ -1,7 +1,6 @@
 mod app;
 mod backup;
 mod config;
-mod coordination;
 mod core;
 mod diagnostics;
 mod hardware;

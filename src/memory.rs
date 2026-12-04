@@ -3,6 +3,16 @@ use rusqlite::{params, Connection};
 use std::path::Path;
 use uuid::Uuid;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsensusHardState { pub term: u64, pub voted_for: Option<Uuid>, pub commit_index: u64 }
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConsensusStoreError {
+    #[error("consensus term cannot move backwards")] TermRegression,
+    #[error("commit index cannot move backwards")] CommitRegression,
+    #[error("a node cannot vote for two candidates in one term")] DoubleVote,
+}
+
 pub struct Database { connection: Connection }
 
 impl Database {
@@ -18,6 +28,12 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS metadata (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS consensus_hard_state (
+                dragon_id TEXT PRIMARY KEY,
+                term INTEGER NOT NULL CHECK(term >= 0),
+                voted_for TEXT,
+                commit_index INTEGER NOT NULL CHECK(commit_index >= 0)
              );
              CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
@@ -82,5 +98,31 @@ impl Database {
     }
     pub fn memory_count(&self) -> Result<u64> {
         Ok(self.connection.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))?)
+    }
+}
+
+#[cfg(test)]
+mod consensus_store_tests {
+    use super::*;
+    #[test]
+    fn consensus_hard_state_survives_reload_and_rejects_regression_or_double_vote() {
+        let db = Database { connection: Connection::open_in_memory().unwrap() };
+        db.initialize().unwrap();
+        let dragon = Uuid::new_v4();
+        let candidate = Uuid::new_v4();
+        assert_eq!(db.load_consensus_state(dragon).unwrap(),
+            ConsensusHardState { term: 0, voted_for: None, commit_index: 0 });
+        let state = ConsensusHardState { term: 4, voted_for: Some(candidate), commit_index: 12 };
+        db.save_consensus_state(dragon, &state).unwrap();
+        assert_eq!(db.load_consensus_state(dragon).unwrap(), state);
+        let other = ConsensusHardState { term: 4, voted_for: Some(Uuid::new_v4()), commit_index: 12 };
+        assert!(db.save_consensus_state(dragon, &other).is_err());
+        let lower = ConsensusHardState { term: 3, voted_for: None, commit_index: 12 };
+        assert!(db.save_consensus_state(dragon, &lower).is_err());
+        let lower_commit = ConsensusHardState { term: 5, voted_for: None, commit_index: 11 };
+        assert!(db.save_consensus_state(dragon, &lower_commit).is_err());
+        let next_term = ConsensusHardState { term: 5, voted_for: None, commit_index: 12 };
+        db.save_consensus_state(dragon, &next_term).unwrap();
+        assert_eq!(db.load_consensus_state(dragon).unwrap(), next_term);
     }
 }
