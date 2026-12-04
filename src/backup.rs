@@ -24,7 +24,7 @@ impl BackupManager {
     pub fn create(&self, paths: &AppPaths, database: &Database) -> Result<PathBuf> {
         fs::create_dir_all(&self.directory)?;
         database.checkpoint().context("checkpoint database before backup")?;
-        let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S-%f").to_string();
         let destination = self.directory.join(format!("backup-{stamp}"));
         fs::create_dir_all(&destination)?;
         let result = (|| -> Result<()> {
