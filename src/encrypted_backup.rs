@@ -170,6 +170,23 @@ pub fn create_database_backup(
     Ok(destination.to_path_buf())
 }
 
+
+fn validate_dragon_database(path: &Path) -> Result<()> {
+    let check = Connection::open(path).context("open database for validation")?;
+    let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    ensure!(integrity == "ok", "database integrity check failed: {integrity}");
+    let required: i64 = check.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('conversations','messages','memories')",
+        [], |row| row.get(0)
+    )?;
+    ensure!(required == 3, "database is not a recognized Dragon data store");
+    let foreign_key_errors: i64 = check.query_row(
+        "SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0)
+    )?;
+    ensure!(foreign_key_errors == 0, "database contains foreign-key violations");
+    Ok(())
+}
+
 /// Decrypt and validate an encrypted backup into a new staging file.
 /// This does not modify live data and is safe to call while Dragon is running.
 pub fn stage_database_restore(
@@ -191,14 +208,7 @@ pub fn stage_database_restore(
     let staged = staging_directory.join(format!("restore-{}.db", uuid::Uuid::new_v4()));
     let result = (|| -> Result<()> {
         fs::write(&staged, &payload[ARCHIVE_HEADER_LEN..]).context("write staged database")?;
-        let check = Connection::open(&staged).context("open staged database for validation")?;
-        let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-        ensure!(integrity == "ok", "restored database integrity check failed: {integrity}");
-        let foreign_key_errors: i64 = check.query_row(
-            "SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0)
-        )?;
-        ensure!(foreign_key_errors == 0, "restored database contains foreign-key violations");
-        drop(check);
+        validate_dragon_database(&staged)?;
         Ok(())
     })();
     if result.is_err() { let _ = fs::remove_file(&staged); }
@@ -213,10 +223,7 @@ pub fn activate_staged_restore(paths: &AppPaths, staged_database: &Path) -> Resu
     ensure!(staged_database.is_file(), "staged restore database does not exist");
     ensure!(staged_database.parent() == Some(paths.data.as_path()),
         "staged database must be inside Dragon's data directory");
-    let staged_check = Connection::open(staged_database)?;
-    let integrity: String = staged_check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(integrity == "ok", "staged database failed integrity validation");
-    drop(staged_check);
+    validate_dragon_database(staged_database)?;
 
     let stamp = Utc::now().format("%Y%m%d-%H%M%S-%f");
     let recovery = paths.data.join(format!("dragon-pre-restore-{stamp}.db"));
