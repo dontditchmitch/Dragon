@@ -1,0 +1,190 @@
+use crate::{
+    config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
+    network::NodeState,
+};
+use eframe::egui;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page { Overview, Assistant, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
+
+pub struct DragonApp {
+    identity: Identity,
+    hardware: HardwareSnapshot,
+    node: NodeState,
+    database: Database,
+    settings: Settings,
+    status: String,
+    page: Page,
+}
+
+impl DragonApp {
+    pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
+        database: Database, settings: Settings) -> Self {
+        Self { identity, hardware, node, database, settings,
+            status: "Core initialized".into(), page: Page::Overview }
+    }
+
+    fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
+        ui.heading(title);
+        ui.add_space(8.0);
+        ui.label(description);
+        ui.add_space(12.0);
+        ui.group(|ui| {
+            ui.label("This section is reserved in the Dragon 0.1 foundation.");
+            ui.label("Its functionality will be added in a later development stage.");
+        });
+    }
+
+    fn overview(&self, ui: &mut egui::Ui) {
+        ui.heading("Dragon Overview");
+        ui.label(&self.status);
+        ui.add_space(12.0);
+        egui::Grid::new("status_grid").num_columns(2).striped(true).show(ui, |ui| {
+            ui.label("Dragon identity"); ui.monospace(self.identity.dragon_id.to_string()); ui.end_row();
+            ui.label("This installation"); ui.monospace(self.identity.instance_id.to_string()); ui.end_row();
+            ui.label("Hostname"); ui.label(&self.identity.hostname); ui.end_row();
+            ui.label("Role"); ui.label(format!("{:?}", self.node.role)); ui.end_row();
+            ui.label("Current leader"); ui.monospace(if self.node.role == crate::network::Role::Standalone { "Not elected" } else { self.node.leader_instance.as_str() }); ui.end_row();
+            ui.label("Connected instances"); ui.label(self.node.connected_instances.to_string()); ui.end_row();
+            ui.label("CPU threads"); ui.label(self.hardware.logical_cpus.to_string()); ui.end_row();
+            ui.label("Memory (MB)");
+            ui.label(if self.hardware.total_memory_mb == 0 { "Not yet detected".into() }
+                else { self.hardware.total_memory_mb.to_string() }); ui.end_row();
+            ui.label("Platform"); ui.label(format!("{} / {}", self.hardware.os, self.hardware.architecture)); ui.end_row();
+            ui.label("Stored memories"); ui.label(self.database.memory_count().unwrap_or(0).to_string()); ui.end_row();
+        });
+        ui.add_space(16.0);
+        ui.heading("Runtime policy");
+        ui.label(format!("CPU worker limit: {}", self.settings.cpu_worker_limit));
+        ui.label(format!("Internet research: {}", if self.settings.allow_internet_research {
+            "enabled by configuration" } else { "disabled" }));
+        ui.label(format!("Destructive action approval: {}", self.settings.require_approval_for_destructive_actions));
+        ui.add_space(8.0);
+        ui.label("Local peer discovery is active; leadership and replication are not active yet.");
+        ui.label("Dragon currently runs safely as a single-node Main Body.");
+    }
+}
+
+impl eframe::App for DragonApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("🐉 Dragon");
+                ui.separator();
+                ui.label("Local-first autonomous assistant");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{:?}", self.node.role));
+                });
+            });
+        });
+
+        egui::SidePanel::left("navigation").resizable(false).default_width(172.0).show(ctx, |ui| {
+            ui.heading("Control Center");
+            ui.separator();
+            ui.selectable_value(&mut self.page, Page::Overview, "Overview");
+            ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");
+            ui.selectable_value(&mut self.page, Page::Agents, "Agents");
+            ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
+            ui.selectable_value(&mut self.page, Page::Memory, "Memory");
+            ui.selectable_value(&mut self.page, Page::Network, "Network");
+            ui.selectable_value(&mut self.page, Page::Files, "Files & Server");
+            ui.selectable_value(&mut self.page, Page::Models, "Models");
+            ui.selectable_value(&mut self.page, Page::Health, "System Health");
+            ui.selectable_value(&mut self.page, Page::Changelog, "Changelog");
+            ui.selectable_value(&mut self.page, Page::Updates, "Updates");
+            ui.selectable_value(&mut self.page, Page::Settings, "Settings");
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                match self.page {
+                    Page::Overview => self.overview(ui),
+                    Page::Assistant => Self::placeholder(ui, "Assistant", "Dragon's local conversation interface will be implemented here."),
+                    Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
+                    Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),
+                    Page::Memory => Self::placeholder(ui, "Memory", "Shared and device-local memory browsing and management will appear here."),
+                    Page::Network => {
+                        ui.heading("Network & Connected Installations");
+                        ui.label(self.node.discovery_status());
+                        ui.add_space(8.0);
+                        ui.label(format!("Dragon identity: {}", self.identity.dragon_id));
+                        ui.label(format!("This installation: {}", self.identity.instance_id));
+                        ui.label("Discovery scope: same Dragon identity on the local IPv4 broadcast network.");
+                        ui.add_space(12.0);
+                        ui.heading(format!("Discovered peers ({})", self.node.peers().len()));
+                        let peers = self.node.peers();
+                        if peers.is_empty() { ui.label("No matching Dragon installations discovered yet."); }
+                        for peer in peers {
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| { ui.strong(&peer.hostname); ui.label("• discovered"); });
+                                ui.monospace(peer.instance_id.to_string());
+                                ui.label(format!("Address: {}", peer.address));
+                                ui.label(format!("Protocol: {}", peer.protocol));
+                            });
+                        }
+                        ui.add_space(12.0);
+                        ui.heading("Security & leadership");
+                        ui.label("Discovery beacons identify matching installations; they do not authorize a connection.");
+                        ui.label("Secure pairing, encrypted peer sessions, quorum election, and memory replication are not enabled in this build.");
+                        ui.label("No automatic Main Body promotion is performed. This node remains standalone until the consensus layer is implemented.");
+                    },
+                    Page::Files => Self::placeholder(ui, "Files & Server", "The local file server, shared folders, and access controls will appear here."),
+                    Page::Models => Self::placeholder(ui, "Models", "Local GGUF model discovery, configuration, and memory budgeting will appear here."),
+                    Page::Health => {
+                        ui.heading("System Health & Recovery");
+                        ui.label(format!("Diagnostic events recorded: {}", self.database.diagnostic_count().unwrap_or(0)));
+                        ui.label("Automatic backup: startup check; daily thereafter; keeps the 7 newest snapshots.");
+                        ui.label("Backup location: data/backups");
+                        ui.label("Crash reports and rolling application logs: logs/");
+                        ui.add_space(8.0);
+                        ui.label("Backups include the SQLite database and core configuration/identity files.");
+                        ui.label("Restore procedure: stop Dragon, preserve the current data folder, then restore a verified snapshot.");
+                        ui.label("Self-repair is not enabled yet. Future repairs must test in isolation and preserve a rollback point.");
+                    }
+                    Page::Changelog => {
+                        ui.heading("Dragon Changelog");
+                        ui.label("0.2.0 — Network Discovery Foundation");
+                        ui.label("• Added same-Dragon LAN discovery beacons and live peer status.");
+                        ui.label("• Added stale peer expiry and discovery diagnostics.");
+                        ui.label("• Preserved recovery and diagnostics from 0.1.1.");
+                        ui.label("• Added verified database/configuration backup snapshots.");
+                        ui.label("• Added seven-generation backup retention and daily startup checks.");
+                        ui.label("• Added structured diagnostic-event storage.");
+                        ui.label("• Added rolling application logs and panic crash reports.");
+                        ui.label("• Added System Health and Changelog navigation pages.");
+                        ui.label("• Added backup integrity verification before a snapshot is retained.");
+                        ui.add_space(10.0);
+                        ui.label("Known limitations: no in-app restore workflow, no automated self-repair, and no distributed backup replication yet.");
+                    }
+                    Page::Updates => {
+                        ui.heading("Dragon Updates");
+                        ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+                        ui.label("Update channel: Stable (default)");
+                        ui.label("Update checks: Not configured");
+                        ui.add_space(8.0);
+                        ui.label("The signed-update verification and package-integrity engine is included in this build.");
+                        ui.label("A trusted update-manifest URL and publisher public key must be configured before checks can run.");
+                        ui.label("Verified update artifacts can be retained in a local cache for later distribution.");
+                        ui.add_space(8.0);
+                        ui.heading("Safety policy");
+                        ui.label("• Manifest signatures are verified with Ed25519.");
+                        ui.label("• Downloaded packages are checked against their SHA-256 digest.");
+                        ui.label("• Invalid signatures, hashes, versions, or platform targets are rejected.");
+                        ui.label("• Peer distribution and installation remain disabled until authenticated encrypted peer sessions and rollback-safe installers exist.");
+                        ui.label("• Offline/manual operation remains supported.");
+                    }
+                    Page::Settings => Self::placeholder(ui, "Settings", "Application, privacy, network, and resource settings will appear here."),
+                }
+            });
+        });
+
+        egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Dragon 0.2.6 — Distributed Update Foundation");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label("Local data • No cloud dependency");
+                });
+            });
+        });
+    }
+}
