@@ -1,11 +1,1 @@
-Build and install dragon-updater beside the Dragon application executable. The updater is a separate binary and must not be replaced by application self-updates.
-
-Dragon must first verify the signed release manifest and SHA-256 package, then stage the verified platform executable in the same directory as the installed executable. Launch:
-
-    dragon-updater --apply <pid> <installed> <staged> <rollback>
-
-Dragon must then exit cleanly. The updater waits for process exit, preserves the previous executable, activates the staged executable, and launches it. If the new process exits during the initial eight-second startup window, the updater restores and restarts the previous executable.
-
-The updater does not accept URLs, download files, or verify signatures. Those remain Dragon's responsibility. Never pass an unverified staged file.
-
-Health-check limitation: this initial bootstrap detects immediate startup failure only. A Dragon startup acknowledgement is still needed before declaring an update healthy or deleting the rollback executable. The rollback image is deliberately retained.
+Build and install dragon-updater beside Dragon. Dragon first verifies the signed release manifest and SHA-256 package, stages the verified executable beside the installed executable, launches `dragon-updater --apply <pid> <installed> <staged> <rollback> <health-marker>`, and exits cleanly. The updater preserves the previous executable, activates the staged one, launches it with `DRAGON_UPDATE_HEALTH_FILE`, and waits up to 60 seconds for Dragon to acknowledge startup after its core services and GUI application object have been constructed. If the process exits or does not acknowledge startup, the updater restores and relaunches the previous executable. The rollback executable is retained after success for recovery; a later cleanup policy can remove it only after a longer stable period. The updater never downloads packages or verifies signatures: only pass it an artifact already verified by Dragon's signed-manifest and SHA-256 layer. This is an initial startup acknowledgement, not proof of long-term stability or full UI rendering.

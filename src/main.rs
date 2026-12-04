@@ -51,14 +51,27 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(dragon_id = %identity.dragon_id, instance_id = %identity.instance_id,
         hostname = %identity.hostname, "Dragon initialized");
 
-    // Dragon's own native model will implement LanguageModel. Until then, fail
-    // transparently rather than silently routing to a hosted or pretrained model.
     let assistant = assistant::Assistant::new(&database, identity.instance_id, std::sync::Arc::new(assistant::NoModel))
         .context("start assistant worker")?;
     let app = app::DragonApp::new(identity, hardware, node, database, settings, peer_security, assistant);
     eframe::run_native("Dragon", eframe::NativeOptions::default(),
-        Box::new(move |_cc| Ok(Box::new(app))))
+        Box::new(move |_cc| {
+            acknowledge_update_startup();
+            Ok(Box::new(app))
+        }))
         .map_err(|error| anyhow::anyhow!("Failed to start Dragon desktop interface: {error:?}"))?;
 
     Ok(())
+}
+
+/// The independent updater waits for this acknowledgement before considering
+/// the replacement healthy. It is emitted only after Dragon's core services
+/// and GUI application object have been constructed successfully.
+fn acknowledge_update_startup() {
+    if let Some(path) = std::env::var_os("DRAGON_UPDATE_HEALTH_FILE") {
+        let path = std::path::PathBuf::from(path);
+        if let Err(error) = std::fs::write(&path, "ok\n") {
+            tracing::error!(error = %error, "could not acknowledge update startup");
+        }
+    }
 }
