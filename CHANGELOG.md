@@ -1,3 +1,8 @@
+## Unreleased
+- Add the 0.3.0 distributed-coordination safety state machine: configured membership, monotonic terms, one vote per term, log freshness, majority election, higher-term step-down, and quorum-gated monotonic commit indexes.
+- Test one-, two-, and three-member election behavior, stale candidates, double voting, step-down, quorum commit, and commit regression.
+- Keep automatic promotion disabled until authenticated transport and durable consensus state are integrated.
+
 # Changelog
 
 ## Unreleased

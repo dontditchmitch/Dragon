@@ -75,3 +75,7 @@ See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 
 Noise transport foundation: Dragon now persists a separate installation-local X25519 static key in `noise-static.key`. It is not derived from or synchronized with the Ed25519 identity. Encrypted Noise transport is not yet integrated.
+
+## Distributed coordination foundation
+
+The initial 0.3.0 coordination state machine is in `src/coordination.rs`. It enforces configured-membership quorum, term-bound voting, candidate log freshness, higher-term step-down, and quorum-gated monotonic commit advancement. It is not yet connected to authenticated peer transport or durable vote/term storage. Automatic Main Body election and replica promotion remain disabled until those release gates are complete. See `docs/DISTRIBUTED-COORDINATION.md`.
