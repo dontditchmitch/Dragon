@@ -218,8 +218,9 @@ mod tests {
     fn learned_rms_scale_is_applied_per_feature() {
         let x = Tensor2D::from_vec(1, 2, vec![3.0, 4.0]).unwrap();
         let y = rms_norm_scaled(&x, &[2.0, 0.5], 1e-8).unwrap();
-        assert!((y.get(0, 0).unwrap() - 1.2).abs() < 1e-5);
-        assert!((y.get(0, 1).unwrap() - 0.4).abs() < 1e-5);
+        let denominator = (12.5_f32 + 1e-8).sqrt();
+        assert!((y.get(0, 0).unwrap() - (3.0 / denominator * 2.0)).abs() < 1e-5);
+        assert!((y.get(0, 1).unwrap() - (4.0 / denominator * 0.5)).abs() < 1e-5);
     }
 
     #[test]
