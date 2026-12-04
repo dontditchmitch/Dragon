@@ -13,7 +13,6 @@ mod peer_frame;
 mod peer_security;
 mod updater;
 mod update_cache;
-mod update_coordinator;
 
 use anyhow::Context;
 
