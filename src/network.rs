@@ -126,9 +126,11 @@ impl NodeState {
                         last_beacon = Instant::now();
                     }
 
-                    // Drain every queued datagram each pass; reading only one per
-                    // 100 ms tick lets the socket buffer fall behind on busy networks.
-                    loop {
+                    // Drain queued datagrams, but cap work per pass. A continuously
+                    // replenished socket queue must not starve beacon scheduling or
+                    // stale-peer expiry.
+                    const MAX_DATAGRAMS_PER_PASS: usize = 128;
+                    for _ in 0..MAX_DATAGRAMS_PER_PASS {
                         match socket.recv_from(&mut buf) {
                             Ok((len, addr)) => {
                                 Self::accept_beacon(&buf[..len], addr, &identity, &peers)
