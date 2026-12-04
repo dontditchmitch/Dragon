@@ -131,7 +131,7 @@ use chrono::Utc;
 use rusqlite::Connection;
 use crate::{config::AppPaths, memory::Database};
 
-const ARCHIVE_MAGIC: &[u8; 8] = b"DRGNARC\\0";
+const ARCHIVE_MAGIC: &[u8; 8] = b"DRGNARC\0";
 const ARCHIVE_VERSION: u8 = 1;
 const ARCHIVE_HEADER_LEN: usize = 8 + 1 + 8;
 
