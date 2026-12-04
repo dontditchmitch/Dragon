@@ -73,7 +73,11 @@ impl Database {
         Ok(self.connection.query_row("SELECT COUNT(*) FROM diagnostics", [], |r| r.get(0))?)
     }
     pub fn checkpoint(&self) -> Result<()> {
-        self.connection.execute_batch("PRAGMA wal_checkpoint(FULL);")?;
+        let (busy, _log_frames, _checkpointed): (i64, i64, i64) =
+            self.connection.query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        anyhow::ensure!(busy == 0, "SQLite WAL checkpoint is busy; refusing an inconsistent backup");
         Ok(())
     }
     pub fn memory_count(&self) -> Result<u64> {
