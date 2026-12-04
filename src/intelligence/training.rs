@@ -145,7 +145,7 @@ pub fn cross_entropy_with_gradients(
         loss -= target_probability.max(f64::MIN_POSITIVE).ln();
         for (index, exponential) in exponentials.into_iter().enumerate() {
             let probability = exponential as f64 / denominator;
-            let derivative = probability - f64::from(index == target_index);
+            let derivative = probability - (if index == target_index { 1.0 } else { 0.0 });
             gradients.push((derivative / batch as f64) as f32);
         }
     }
@@ -359,6 +359,28 @@ mod tests {
             assert!(sum.abs() < 1e-6);
         }
         assert!(gradients.as_slice().iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn cross_entropy_gradient_matches_finite_difference() {
+        let values = vec![0.4_f32, -0.2, 1.1];
+        let logits = Tensor2D::from_vec(1, 3, values.clone()).unwrap();
+        let (_, gradient) = cross_entropy_with_gradients(&logits, &[2]).unwrap();
+        let epsilon = 1e-3_f32;
+        for index in 0..3 {
+            let mut plus = values.clone();
+            let mut minus = values.clone();
+            plus[index] += epsilon;
+            minus[index] -= epsilon;
+            let plus_loss = cross_entropy_with_gradients(
+                &Tensor2D::from_vec(1, 3, plus).unwrap(), &[2]
+            ).unwrap().0;
+            let minus_loss = cross_entropy_with_gradients(
+                &Tensor2D::from_vec(1, 3, minus).unwrap(), &[2]
+            ).unwrap().0;
+            let numerical = (plus_loss - minus_loss) / (2.0 * epsilon);
+            assert!((numerical - gradient.get(0, index).unwrap()).abs() < 2e-4);
+        }
     }
 
     #[test]
