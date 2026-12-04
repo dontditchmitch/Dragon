@@ -1,0 +1,4 @@
+# Statically link the Microsoft C runtime for 64-bit Windows MSVC builds.
+# This avoids requiring VCRUNTIME140.dll on the destination machine.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
