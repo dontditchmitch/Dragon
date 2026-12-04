@@ -650,6 +650,7 @@ dependencies = [
  "ed25519-dalek",
  "eframe",
  "hex",
+ "getrandom 0.2.17",
  "hostname",
  "reqwest",
  "rusqlite",
