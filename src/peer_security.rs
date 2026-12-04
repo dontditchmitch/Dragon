@@ -253,6 +253,49 @@ mod tests {
     }
 
     #[test]
+    fn refuses_silent_key_replacement_for_existing_instance() {
+        let dir_a = temp_dir();
+        let dir_b = temp_dir();
+        let dragon = Uuid::new_v4();
+        let instance = Uuid::new_v4();
+        let owner = PeerSecurity::load_or_create(&dir_a, dragon, Uuid::new_v4()).unwrap();
+        let original = PeerSecurity::load_or_create(&dir_b, dragon, instance).unwrap();
+        let original_identity = PeerIdentity {
+            dragon_id: dragon,
+            instance_id: instance,
+            hostname: "peer".into(),
+            public_key: original.public_key_hex(),
+        };
+        owner.approve_peer(original_identity, &original.fingerprint()).unwrap();
+
+        // A new key claiming the same installation UUID must not silently replace
+        // the public key already pinned in the local trust registry.
+        let replacement = PeerSecurity::load_or_create(&temp_dir(), dragon, instance).unwrap();
+        let replacement_identity = PeerIdentity {
+            dragon_id: dragon,
+            instance_id: instance,
+            hostname: "peer".into(),
+            public_key: replacement.public_key_hex(),
+        };
+        assert!(owner.approve_peer(
+            replacement_identity,
+            &replacement.fingerprint()
+        ).is_err());
+
+        fs::remove_dir_all(dir_a).unwrap();
+        fs::remove_dir_all(dir_b).unwrap();
+    }
+
+    #[test]
+    fn refuses_oversized_trust_registry() {
+        let dir = temp_dir();
+        let security = PeerSecurity::load_or_create(&dir, Uuid::new_v4(), Uuid::new_v4()).unwrap();
+        fs::write(dir.join("trusted-peers.toml"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        assert!(security.trusted_peers().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn refuses_different_dragon_identity() {
         let dir = temp_dir();
         let security = PeerSecurity::load_or_create(&dir, Uuid::new_v4(), Uuid::new_v4()).unwrap();
