@@ -197,6 +197,15 @@ impl Database {
     pub fn diagnostic_count(&self) -> Result<u64> {
         Ok(self.connection.query_row("SELECT COUNT(*) FROM diagnostics", [], |r| r.get(0))?)
     }
+    /// Produce a transactionally consistent SQLite snapshot, including committed WAL data.
+    /// VACUUM INTO reads from one SQLite snapshot and creates a standalone database file.
+    pub fn snapshot_to(&self, destination: &Path) -> Result<()> {
+        anyhow::ensure!(!destination.exists(), "snapshot destination already exists");
+        let destination = destination.to_string_lossy().into_owned();
+        self.connection.execute("VACUUM INTO ?1", [&destination])?;
+        Ok(())
+    }
+
     pub fn checkpoint(&self) -> Result<()> {
         let (busy, _log_frames, _checkpointed): (i64, i64, i64) =
             self.connection.query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {

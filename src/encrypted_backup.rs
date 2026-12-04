@@ -34,11 +34,11 @@ pub fn encrypt_payload(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
 
     let params = Params::new(64 * 1024, 3, 1, Some(32)).context("configure Argon2id")?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     argon2.hash_password_into(passphrase.as_bytes(), &salt, &mut key)
         .context("derive backup encryption key")?;
 
-    let cipher = XChaCha20Poly1305::new((&key).into());
+    let cipher = XChaCha20Poly1305::new((&*key).into());
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(MAGIC);
     header.push(FORMAT_VERSION);
@@ -49,7 +49,6 @@ pub fn encrypt_payload(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
         XNonce::from_slice(&nonce),
         Payload { msg: plaintext, aad: &header },
     ).map_err(|_| anyhow::anyhow!("backup encryption failed"))?;
-    key.fill(0);
 
     header.extend_from_slice(&ciphertext);
     Ok(header)
@@ -127,6 +126,7 @@ mod tests {
 }
 
 use std::{fs, io::Write, path::{Path, PathBuf}};
+use zeroize::Zeroizing;
 use chrono::Utc;
 use rusqlite::Connection;
 use crate::{config::AppPaths, memory::Database};
@@ -143,8 +143,13 @@ pub fn create_database_backup(
     destination: &Path,
     passphrase: &str,
 ) -> Result<PathBuf> {
-    database.checkpoint().context("checkpoint database before encrypted backup")?;
-    let db = fs::read(&paths.database).context("read SQLite database snapshot")?;
+    let parent = destination.parent().context("backup destination must have a parent directory")?;
+    fs::create_dir_all(parent)?;
+    let snapshot = parent.join(format!(".dragon-snapshot-{}.db", uuid::Uuid::new_v4()));
+    database.snapshot_to(&snapshot).context("create consistent SQLite snapshot")?;
+    let db_result = fs::read(&snapshot).context("read SQLite database snapshot");
+    let _ = fs::remove_file(&snapshot);
+    let db = db_result?;
     ensure!(db.len() <= MAX_BACKUP_BYTES.saturating_sub(ARCHIVE_HEADER_LEN),
         "database exceeds encrypted backup size limit");
 
@@ -155,14 +160,16 @@ pub fn create_database_backup(
     payload.extend_from_slice(&db);
     let encrypted = encrypt_payload(passphrase, &payload)?;
 
-    let parent = destination.parent().context("backup destination must have a parent directory")?;
-    fs::create_dir_all(parent)?;
     let temp = parent.join(format!(".dragon-backup-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> Result<()> {
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
         file.write_all(&encrypted)?;
         file.sync_all().context("flush encrypted backup")?;
-        fs::rename(&temp, destination).context("atomically publish encrypted backup")?;
+        // Hard-link publication is atomic and refuses to overwrite an existing file
+        // on both Windows and Unix. The temporary file is in the same directory.
+        fs::hard_link(&temp, destination)
+            .context("publish encrypted backup (destination must not already exist)")?;
+        fs::remove_file(&temp).context("remove encrypted backup temporary file")?;
         Ok(())
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); }
@@ -194,6 +201,9 @@ pub fn stage_database_restore(
     staging_directory: &Path,
     passphrase: &str,
 ) -> Result<PathBuf> {
+    let size = fs::metadata(encrypted_backup).context("inspect encrypted backup")?.len();
+    ensure!(size <= (MAX_BACKUP_BYTES + HEADER_LEN + TAG_LEN) as u64,
+        "backup file exceeds size limit");
     let container = fs::read(encrypted_backup).context("read encrypted backup")?;
     let payload = decrypt_payload(passphrase, &container)?;
     ensure!(payload.len() >= ARCHIVE_HEADER_LEN, "backup archive is truncated");

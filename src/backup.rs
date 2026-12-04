@@ -23,13 +23,12 @@ impl BackupManager {
 
     pub fn create(&self, paths: &AppPaths, database: &Database) -> Result<PathBuf> {
         fs::create_dir_all(&self.directory)?;
-        database.checkpoint().context("checkpoint database before backup")?;
         let stamp = Utc::now().format("%Y%m%d-%H%M%S-%f").to_string();
         let destination = self.directory.join(format!("backup-{stamp}"));
         fs::create_dir_all(&destination)?;
         let result = (|| -> Result<()> {
             let db_target = destination.join("dragon.db");
-            fs::copy(&paths.database, &db_target).context("copy database")?;
+            database.snapshot_to(&db_target).context("create consistent SQLite snapshot")?;
             let config_target = destination.join("config");
             fs::create_dir_all(&config_target)?;
             let mut copied = vec!["dragon.db".to_string()];
