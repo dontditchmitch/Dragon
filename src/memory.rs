@@ -223,6 +223,27 @@ impl Database {
 mod consensus_store_tests {
     use super::*;
     #[test]
+    fn snapshot_to_includes_database_schema_and_committed_rows() {
+        let root = std::env::temp_dir().join(format!("dragon-snapshot-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let live_path = root.join("live.db");
+        let snapshot_path = root.join("snapshot.db");
+        let db = Database::open(&live_path).unwrap();
+        db.initialize().unwrap();
+        let conversation = db.create_conversation("snapshot test").unwrap();
+        db.add_message(conversation, Uuid::new_v4(), "user", "committed before snapshot").unwrap();
+        db.snapshot_to(&snapshot_path).unwrap();
+        let snapshot = Connection::open(&snapshot_path).unwrap();
+        let count: i64 = snapshot.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
+        let integrity: String = snapshot.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        drop(snapshot);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn consensus_hard_state_survives_reload_and_rejects_regression_or_double_vote() {
         let db = Database { connection: Connection::open_in_memory().unwrap() };
         db.initialize().unwrap();

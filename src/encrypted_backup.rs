@@ -73,16 +73,15 @@ pub fn decrypt_payload(passphrase: &str, container: &[u8]) -> Result<Vec<u8>> {
 
     let params = Params::new(64 * 1024, 3, 1, Some(32)).context("configure Argon2id")?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     argon2.hash_password_into(passphrase.as_bytes(), salt, &mut key)
         .context("derive backup decryption key")?;
 
-    let cipher = XChaCha20Poly1305::new((&key).into());
+    let cipher = XChaCha20Poly1305::new((&*key).into());
     let result = cipher.decrypt(
         XNonce::from_slice(nonce),
         Payload { msg: ciphertext, aad: header },
     );
-    key.fill(0);
     let plaintext = result.map_err(|_| anyhow::anyhow!("backup authentication failed (wrong passphrase or damaged file)"))?;
     ensure!(plaintext.len() <= MAX_BACKUP_BYTES, "decrypted backup exceeds size limit");
     Ok(plaintext)
@@ -138,7 +137,7 @@ const ARCHIVE_HEADER_LEN: usize = 8 + 1 + 8;
 /// Create a portable encrypted snapshot containing the SQLite database only.
 /// Device identity, configuration, logs, caches, and credentials are excluded.
 pub fn create_database_backup(
-    paths: &AppPaths,
+    _paths: &AppPaths,
     database: &Database,
     destination: &Path,
     passphrase: &str,
@@ -237,7 +236,11 @@ pub fn activate_staged_restore(paths: &AppPaths, staged_database: &Path) -> Resu
 
     let stamp = Utc::now().format("%Y%m%d-%H%M%S-%f");
     let recovery = paths.data.join(format!("dragon-pre-restore-{stamp}.db"));
-    fs::copy(&paths.database, &recovery).context("create pre-restore recovery copy")?;
+    let live = Connection::open(&paths.database).context("open live database for recovery snapshot")?;
+    let recovery_name = recovery.to_string_lossy().into_owned();
+    live.execute("VACUUM INTO ?1", [&recovery_name])
+        .context("create consistent pre-restore recovery snapshot")?;
+    drop(live);
     let displaced = paths.data.join(format!(".dragon-displaced-{stamp}.db"));
     fs::rename(&paths.database, &displaced)
         .context("cannot replace live database; ensure Dragon is stopped")?;
