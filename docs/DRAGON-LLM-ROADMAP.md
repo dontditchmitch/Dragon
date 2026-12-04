@@ -48,7 +48,7 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Define and validate a versionable model configuration.
 - Keep all model artifacts outside the source repository.
 
-### 1 — Tensor and model implementation (forward-pass foundation implemented; training pending)
+### 1 — Tensor and model implementation (forward pass and training primitives implemented; model backpropagation pending)
 
 - Choose and document a CPU tensor strategy after benchmark prototypes.
 - Implement deterministic parameter initialization with explicit seeds.
@@ -56,9 +56,9 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Add shape, numerical-stability, causality, and gradient tests.
 - Keep the reference implementation simple and inspectable before optimizing.
 
-Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Gradient computation and gradient tests remain unimplemented.
+Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives now include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. The cross-entropy derivative is checked against finite differences.
 
-### 2 — Training engine (not implemented)
+### 2 — Training engine (foundational primitives implemented; end-to-end training pending)
 
 - Implement next-token cross-entropy and backpropagation.
 - Add optimizer state, gradient clipping, learning-rate schedule, batching, and validation.
