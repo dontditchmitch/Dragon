@@ -46,7 +46,14 @@ impl PeerSecurity {
     pub fn load_or_create(config_dir: &Path, dragon_id: Uuid, instance_id: Uuid) -> Result<Self> {
         fs::create_dir_all(config_dir)?;
         let key_path = config_dir.join("peer-identity.key");
-        let signing_key = match OpenOptions::new().write(true).create_new(true).open(&key_path) {
+        let mut key_options = OpenOptions::new();
+        key_options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            key_options.mode(0o600);
+        }
+        let signing_key = match key_options.open(&key_path) {
             Ok(mut file) => {
                 // UUID v4 obtains randomness from the operating system. Two independent
                 // UUIDs provide ample seed entropy; the UUID version/variant bits are
