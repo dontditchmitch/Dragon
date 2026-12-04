@@ -2,8 +2,8 @@
 //! bounded inference queue.
 //!
 //! No language model is bundled or loadable yet. The only backend is [`NoModel`],
-//! which reports that plainly instead of pretending to answer. A real backend
-//! Dragon's native from-scratch inference engine will implement [`LanguageModel`].
+//! which reports that plainly instead of pretending to answer. Dragon's native
+//! from-scratch inference engine will implement [`LanguageModel`].
 use crate::memory::Database;
 use anyhow::{bail, Context, Result};
 use std::{
@@ -126,8 +126,9 @@ pub enum Event {
     Failed { id: u64, error: String },
 }
 
-/// One inference worker fed through a bounded queue. All assistants and, later,
-/// agents share it so only one model is ever loaded.
+/// One inference worker fed through a bounded queue. The current desktop app
+/// owns one assistant; a future agent manager should own and share one Engine
+/// rather than creating one model worker per agent.
 pub struct Engine {
     jobs: SyncSender<Job>,
     events: Receiver<Event>,
