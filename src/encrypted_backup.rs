@@ -1,8 +1,8 @@
 //! Client-side encrypted backup container primitives.
 //!
-//! The format is versioned and authenticates its complete header as AEAD
-//! associated data. Passwords are supplied by the caller and are never stored.
-//! Cloud transport and restore orchestration are intentionally separate layers.
+//! Versioned client-side encryption and database backup/restore primitives.
+//! Passphrases are caller-supplied and never persisted. Restore must be run with
+//! Dragon stopped so its SQLite connection is closed.
 
 use anyhow::{bail, ensure, Context, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -123,5 +123,118 @@ mod tests {
     fn malformed_and_short_passphrases_are_rejected() {
         assert!(encrypt_payload("short", b"x").is_err());
         assert!(decrypt_payload("correct horse battery staple", b"not a backup").is_err());
+    }
+}
+
+use std::{fs, io::Write, path::{Path, PathBuf}};
+use chrono::Utc;
+use rusqlite::Connection;
+use crate::{config::AppPaths, memory::Database};
+
+const ARCHIVE_MAGIC: &[u8; 8] = b"DRGNARC\\0";
+const ARCHIVE_VERSION: u8 = 1;
+const ARCHIVE_HEADER_LEN: usize = 8 + 1 + 8;
+
+/// Create a portable encrypted snapshot containing the SQLite database only.
+/// Device identity, configuration, logs, caches, and credentials are excluded.
+pub fn create_database_backup(
+    paths: &AppPaths,
+    database: &Database,
+    destination: &Path,
+    passphrase: &str,
+) -> Result<PathBuf> {
+    database.checkpoint().context("checkpoint database before encrypted backup")?;
+    let db = fs::read(&paths.database).context("read SQLite database snapshot")?;
+    ensure!(db.len() <= MAX_BACKUP_BYTES.saturating_sub(ARCHIVE_HEADER_LEN),
+        "database exceeds encrypted backup size limit");
+
+    let mut payload = Vec::with_capacity(ARCHIVE_HEADER_LEN + db.len());
+    payload.extend_from_slice(ARCHIVE_MAGIC);
+    payload.push(ARCHIVE_VERSION);
+    payload.extend_from_slice(&(db.len() as u64).to_be_bytes());
+    payload.extend_from_slice(&db);
+    let encrypted = encrypt_payload(passphrase, &payload)?;
+
+    let parent = destination.parent().context("backup destination must have a parent directory")?;
+    fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(".dragon-backup-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        file.write_all(&encrypted)?;
+        file.sync_all().context("flush encrypted backup")?;
+        fs::rename(&temp, destination).context("atomically publish encrypted backup")?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result?;
+    Ok(destination.to_path_buf())
+}
+
+/// Decrypt and validate an encrypted backup into a new staging file.
+/// This does not modify live data and is safe to call while Dragon is running.
+pub fn stage_database_restore(
+    encrypted_backup: &Path,
+    staging_directory: &Path,
+    passphrase: &str,
+) -> Result<PathBuf> {
+    let container = fs::read(encrypted_backup).context("read encrypted backup")?;
+    let payload = decrypt_payload(passphrase, &container)?;
+    ensure!(payload.len() >= ARCHIVE_HEADER_LEN, "backup archive is truncated");
+    ensure!(&payload[..8] == ARCHIVE_MAGIC, "invalid Dragon backup archive");
+    ensure!(payload[8] == ARCHIVE_VERSION, "unsupported backup archive version");
+    let declared = u64::from_be_bytes(payload[9..17].try_into().expect("fixed archive header"));
+    let declared = usize::try_from(declared).context("backup database size is not supported")?;
+    ensure!(declared <= MAX_BACKUP_BYTES, "backup database exceeds size limit");
+    ensure!(payload.len() == ARCHIVE_HEADER_LEN + declared, "backup archive length mismatch");
+
+    fs::create_dir_all(staging_directory)?;
+    let staged = staging_directory.join(format!("restore-{}.db", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        fs::write(&staged, &payload[ARCHIVE_HEADER_LEN..]).context("write staged database")?;
+        let check = Connection::open(&staged).context("open staged database for validation")?;
+        let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        ensure!(integrity == "ok", "restored database integrity check failed: {integrity}");
+        let foreign_key_errors: i64 = check.query_row(
+            "SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0)
+        )?;
+        ensure!(foreign_key_errors == 0, "restored database contains foreign-key violations");
+        drop(check);
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&staged); }
+    result?;
+    Ok(staged)
+}
+
+/// Replace the live database with a previously validated staged database.
+/// Dragon must be fully stopped and its SQLite connection closed. A recovery
+/// copy is made first; if activation fails, the original database is restored.
+pub fn activate_staged_restore(paths: &AppPaths, staged_database: &Path) -> Result<PathBuf> {
+    ensure!(staged_database.is_file(), "staged restore database does not exist");
+    ensure!(staged_database.parent() == Some(paths.data.as_path()),
+        "staged database must be inside Dragon's data directory");
+    let staged_check = Connection::open(staged_database)?;
+    let integrity: String = staged_check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    ensure!(integrity == "ok", "staged database failed integrity validation");
+    drop(staged_check);
+
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%f");
+    let recovery = paths.data.join(format!("dragon-pre-restore-{stamp}.db"));
+    fs::copy(&paths.database, &recovery).context("create pre-restore recovery copy")?;
+    let displaced = paths.data.join(format!(".dragon-displaced-{stamp}.db"));
+    fs::rename(&paths.database, &displaced)
+        .context("cannot replace live database; ensure Dragon is stopped")?;
+    match fs::rename(staged_database, &paths.database) {
+        Ok(()) => {
+            let _ = fs::remove_file(displaced);
+            Ok(recovery)
+        }
+        Err(error) => {
+            let rollback = fs::rename(&displaced, &paths.database);
+            if let Err(rollback_error) = rollback {
+                bail!("restore activation failed ({error}); automatic rollback also failed ({rollback_error}); original data remains at {}", displaced.display());
+            }
+            bail!("restore activation failed; original database was restored: {error}");
+        }
     }
 }
