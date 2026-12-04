@@ -33,6 +33,52 @@ struct TrustDocument {
     peers: BTreeMap<Uuid, TrustedPeer>,
 }
 
+/// Stable, length-delimited inputs used to bind peer signatures to a handshake.
+pub struct SessionContext<'a> {
+    pub protocol_version: u16,
+    pub dragon_id: Uuid,
+    pub initiator_instance: Uuid,
+    pub responder_instance: Uuid,
+    pub initiator_public_key: &'a [u8; 32],
+    pub responder_public_key: &'a [u8; 32],
+    pub capabilities: &'a [String],
+    pub handshake_hash: &'a [u8],
+}
+
+/// Construct the canonical context shared by both handshake participants.
+pub fn canonical_session_context(input: &SessionContext<'_>) -> Result<Vec<u8>> {
+    if input.protocol_version == 0 { bail!("peer protocol version must be nonzero"); }
+    if input.initiator_instance == input.responder_instance {
+        bail!("peer session cannot use the same installation on both sides");
+    }
+    if input.handshake_hash.len() != 32 { bail!("Noise handshake hash must be exactly 32 bytes"); }
+    if input.capabilities.len() > 64 { bail!("peer session has too many negotiated capabilities"); }
+    let mut capabilities = input.capabilities.to_vec();
+    if capabilities.iter().any(|cap| cap.is_empty() || cap.len() > 64 || !cap.is_ascii()) {
+        bail!("peer capability names must be nonempty ASCII strings of at most 64 bytes");
+    }
+    capabilities.sort_unstable();
+    if capabilities.windows(2).any(|pair| pair[0] == pair[1]) {
+        bail!("peer session contains duplicate capabilities");
+    }
+    let mut out = Vec::with_capacity(160 + capabilities.iter().map(String::len).sum::<usize>());
+    out.extend_from_slice(b"dragon-peer-auth-v1");
+    out.extend_from_slice(&input.protocol_version.to_be_bytes());
+    out.extend_from_slice(input.dragon_id.as_bytes());
+    out.extend_from_slice(input.initiator_instance.as_bytes());
+    out.extend_from_slice(input.responder_instance.as_bytes());
+    out.extend_from_slice(input.initiator_public_key);
+    out.extend_from_slice(input.responder_public_key);
+    out.extend_from_slice(&(capabilities.len() as u16).to_be_bytes());
+    for capability in capabilities {
+        out.extend_from_slice(&(capability.len() as u16).to_be_bytes());
+        out.extend_from_slice(capability.as_bytes());
+    }
+    out.extend_from_slice(&(input.handshake_hash.len() as u16).to_be_bytes());
+    out.extend_from_slice(input.handshake_hash);
+    Ok(out)
+}
+
 /// Role labels prevent a valid peer-authentication signature from being reflected
 /// into the opposite side of the same handshake.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,6 +407,27 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn canonical_context_sorts_capabilities_and_rejects_duplicates() {
+        let dragon = Uuid::new_v4();
+        let initiator = Uuid::new_v4();
+        let responder = Uuid::new_v4();
+        let key_a = [1u8; 32];
+        let key_b = [2u8; 32];
+        let hash = [3u8; 32];
+        let first = vec!["memory.read".to_string(), "tasks.delegate".to_string()];
+        let second = vec!["tasks.delegate".to_string(), "memory.read".to_string()];
+        let make = |caps: &[String]| SessionContext {
+            protocol_version: 1, dragon_id: dragon, initiator_instance: initiator,
+            responder_instance: responder, initiator_public_key: &key_a,
+            responder_public_key: &key_b, capabilities: caps, handshake_hash: &hash,
+        };
+        assert_eq!(canonical_session_context(&make(&first)).unwrap(),
+                   canonical_session_context(&make(&second)).unwrap());
+        let duplicate = vec!["memory.read".to_string(), "memory.read".to_string()];
+        assert!(canonical_session_context(&make(&duplicate)).is_err());
+    }
+
     fn session_signatures_are_bound_to_context_and_role() {
         let dir = temp_dir();
         let security = PeerSecurity::load_or_create(&dir, Uuid::new_v4(), Uuid::new_v4()).unwrap();
