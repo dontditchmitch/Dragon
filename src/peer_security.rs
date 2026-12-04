@@ -73,11 +73,30 @@ impl PeerSecurity {
                 if !metadata.file_type().is_file() || metadata.len() > 128 {
                     bail!("private peer key must be a regular file no larger than 128 bytes");
                 }
-                let raw = fs::read_to_string(&key_path)
-                    .with_context(|| format!("read private peer key {}", key_path.display()))?;
-                let bytes = hex::decode(raw.trim()).context("peer private key is not valid hex")?;
-                let bytes: [u8; 32] = bytes.try_into()
-                    .map_err(|_| anyhow::anyhow!("peer private key must contain exactly 32 bytes"))?;
+                // The process that won create_new may still be writing its seed.
+                // Retry only incomplete reads for a bounded interval; never replace
+                // the key and never accept malformed completed content.
+                let mut complete_key = None;
+                for attempt in 0..80 {
+                    let raw = fs::read_to_string(&key_path)
+                        .with_context(|| format!("read private peer key {}", key_path.display()))?;
+                    let trimmed = raw.trim();
+                    if trimmed.len() == 64 {
+                        let decoded = hex::decode(trimmed)
+                            .context("peer private key is not valid hex")?;
+                        let bytes: [u8; 32] = decoded.try_into()
+                            .map_err(|_| anyhow::anyhow!("peer private key must contain exactly 32 bytes"))?;
+                        complete_key = Some(bytes);
+                        break;
+                    }
+                    if !trimmed.is_empty() && attempt == 79 {
+                        bail!("concurrently created private peer key remained incomplete");
+                    }
+                    if attempt < 79 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+                let bytes = complete_key.context("concurrently created private peer key was not completed within 2 seconds")?;
                 SigningKey::from_bytes(&bytes)
             }
             Err(error) => return Err(error).with_context(|| format!("create private peer key {}", key_path.display())),
@@ -279,6 +298,27 @@ mod tests {
         PeerSecurity::verify_challenge(&public, b"pairing challenge", &signature).unwrap();
         let second = PeerSecurity::load_or_create(&dir, dragon, instance).unwrap();
         assert_eq!(public, second.public_key_hex());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_key_creation_converges_on_one_identity() {
+        let dir = temp_dir();
+        let dragon = Uuid::new_v4();
+        let instance = Uuid::new_v4();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let workers: Vec<_> = (0..8).map(|_| {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                PeerSecurity::load_or_create(&dir, dragon, instance)
+                    .unwrap()
+                    .public_key_hex()
+            })
+        }).collect();
+        let keys: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+        assert!(keys.iter().all(|key| key == &keys[0]));
         fs::remove_dir_all(dir).unwrap();
     }
 

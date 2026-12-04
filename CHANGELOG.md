@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Retry bounded incomplete reads when another process is creating the installation key; fail closed if the key is not complete within two seconds.
+- Add a concurrent key-creation regression test proving simultaneous starters converge on one identity.
 - Write trust-registry updates through unique, exclusively created temporary files.
 - Flush temporary data before replacement and the containing directory on Unix.
 - Use Windows replace-existing file semantics for repeated trust approvals and revocations.
