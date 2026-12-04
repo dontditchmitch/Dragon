@@ -46,37 +46,41 @@ impl PeerSecurity {
     pub fn load_or_create(config_dir: &Path, dragon_id: Uuid, instance_id: Uuid) -> Result<Self> {
         fs::create_dir_all(config_dir)?;
         let key_path = config_dir.join("peer-identity.key");
-        let signing_key = if key_path.exists() {
-            let raw = fs::read_to_string(&key_path)
-                .with_context(|| format!("read private peer key {}", key_path.display()))?;
-            let bytes = hex::decode(raw.trim()).context("peer private key is not valid hex")?;
-            let bytes: [u8; 32] = bytes.try_into()
-                .map_err(|_| anyhow::anyhow!("peer private key must contain exactly 32 bytes"))?;
-            SigningKey::from_bytes(&bytes)
-        } else {
-            // UUID v4 uses the operating system's cryptographically secure RNG.
-            let mut bytes = [0u8; 32];
-            bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-            bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
-            let key = SigningKey::from_bytes(&bytes);
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+        let signing_key = match OpenOptions::new().write(true).create_new(true).open(&key_path) {
+            Ok(mut file) => {
+                // UUID v4 obtains randomness from the operating system. Two independent
+                // UUIDs provide ample seed entropy; the UUID version/variant bits are
+                // fixed, so the resulting seed is not claimed to contain 256 random bits.
+                let mut bytes = [0u8; 32];
+                bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+                bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+                file.write_all(hex::encode(bytes).as_bytes())?;
+                file.sync_all()?;
+                SigningKey::from_bytes(&bytes)
             }
-            let mut file = options.open(&key_path)
-                .with_context(|| format!("create private peer key {}", key_path.display()))?;
-            file.write_all(hex::encode(bytes).as_bytes())?;
-            file.sync_all()?;
-            #[cfg(windows)]
-            {
-                // Windows inherits the user's directory ACL; callers should keep
-                // the config directory private to the current account.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another Dragon process may have created the key concurrently.
+                // Read the winner's complete key rather than failing or overwriting it.
+                let metadata = fs::symlink_metadata(&key_path)
+                    .with_context(|| format!("inspect private peer key {}", key_path.display()))?;
+                if !metadata.file_type().is_file() || metadata.len() > 128 {
+                    bail!("private peer key must be a regular file no larger than 128 bytes");
+                }
+                let raw = fs::read_to_string(&key_path)
+                    .with_context(|| format!("read private peer key {}", key_path.display()))?;
+                let bytes = hex::decode(raw.trim()).context("peer private key is not valid hex")?;
+                let bytes: [u8; 32] = bytes.try_into()
+                    .map_err(|_| anyhow::anyhow!("peer private key must contain exactly 32 bytes"))?;
+                SigningKey::from_bytes(&bytes)
             }
-            key
+            Err(error) => return Err(error).with_context(|| format!("create private peer key {}", key_path.display())),
         };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("restrict private peer key permissions {}", key_path.display()))?;
+        }
         Ok(Self {
             dragon_id,
             instance_id,
@@ -127,6 +131,11 @@ impl PeerSecurity {
         }
         let mut doc = self.load_trust()?;
         doc.version = 1;
+        if let Some(existing) = doc.peers.get(&identity.instance_id) {
+            if !existing.identity.public_key.eq_ignore_ascii_case(&identity.public_key) {
+                bail!("this installation ID is already pinned to a different public key; explicit key replacement is required");
+            }
+        }
         doc.peers.insert(identity.instance_id, TrustedPeer {
             identity,
             approved_at: chrono::Utc::now().to_rfc3339(),
@@ -155,8 +164,22 @@ impl PeerSecurity {
         if !self.trust_path.exists() { return Ok(TrustDocument::default()); }
         let raw = fs::read_to_string(&self.trust_path)
             .with_context(|| format!("read trust registry {}", self.trust_path.display()))?;
+        if raw.len() > 1024 * 1024 {
+            bail!("trusted-peer registry exceeds the 1 MiB safety limit");
+        }
         let doc: TrustDocument = toml::from_str(&raw).context("invalid trusted-peers.toml")?;
         if doc.version > 1 { bail!("trusted-peer registry version is newer than this Dragon build"); }
+        for (instance_id, peer) in &doc.peers {
+            if *instance_id != peer.identity.instance_id {
+                bail!("trusted-peer registry key does not match its installation identity");
+            }
+            let key_bytes = hex::decode(&peer.identity.public_key)
+                .context("trusted-peer registry contains an invalid public key")?;
+            let key_bytes: [u8; 32] = key_bytes.try_into()
+                .map_err(|_| anyhow::anyhow!("trusted-peer registry public key must be 32 bytes"))?;
+            VerifyingKey::from_bytes(&key_bytes)
+                .context("trusted-peer registry contains an invalid Ed25519 public key")?;
+        }
         Ok(doc)
     }
 
