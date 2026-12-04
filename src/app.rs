@@ -1,6 +1,6 @@
 use crate::{
     config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
-    network::NodeState,
+    network::NodeState, peer_security::PeerSecurity,
 };
 use eframe::egui;
 
@@ -12,16 +12,16 @@ pub struct DragonApp {
     hardware: HardwareSnapshot,
     node: NodeState,
     database: Database,
-    settings: Settings,
+    settings: Settings,\n    peer_security: PeerSecurity,
     status: String,
     page: Page,
 }
 
 impl DragonApp {
     pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
-        database: Database, settings: Settings) -> Self {
+        database: Database, settings: Settings, peer_security: PeerSecurity) -> Self {
         Self { identity, hardware, node, database, settings,
-            status: "Core initialized".into(), page: Page::Overview }
+            peer_security, status: "Core initialized".into(), page: Page::Overview }
     }
 
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
@@ -111,7 +111,7 @@ impl eframe::App for DragonApp {
                         ui.add_space(8.0);
                         ui.label(format!("Dragon identity: {}", self.identity.dragon_id));
                         ui.label(format!("This installation: {}", self.identity.instance_id));
-                        ui.label("Discovery scope: same Dragon identity on the local IPv4 broadcast network.");
+                        ui.label("Discovery scope: same Dragon identity on the local IPv4 broadcast network.");\n                        ui.add_space(6.0);\n                        ui.label("This installation public-key fingerprint (verify out of band):");\n                        ui.monospace(self.peer_security.fingerprint());\n                        ui.label(format!("Trusted peers: {}", self.peer_security.trusted_peers().map(|peers| peers.len()).unwrap_or(0)));\n                        ui.label("Pairing is not automatic. A future pairing workflow will require explicit fingerprint confirmation.");
                         ui.add_space(12.0);
                         ui.heading(format!("Discovered peers ({})", self.node.peers().len()));
                         let peers = self.node.peers();
@@ -127,7 +127,7 @@ impl eframe::App for DragonApp {
                         ui.add_space(12.0);
                         ui.heading("Security & leadership");
                         ui.label("Discovery beacons identify matching installations; they do not authorize a connection.");
-                        ui.label("Secure pairing, encrypted peer sessions, quorum election, and memory replication are not enabled in this build.");
+                        ui.label("Persistent Ed25519 identity and a local trusted-peer registry are now available. Authenticated network sessions, encrypted transport, quorum election, and memory replication are not enabled in this build.");
                         ui.label("No automatic Main Body promotion is performed. This node remains standalone until the consensus layer is implemented.");
                     },
                     Page::Files => Self::placeholder(ui, "Files & Server", "The local file server, shared folders, and access controls will appear here."),
@@ -145,7 +145,7 @@ impl eframe::App for DragonApp {
                     }
                     Page::Changelog => {
                         ui.heading("Dragon Changelog");
-                        ui.label("0.2.7 — Network Discovery Stabilization");
+                        ui.label("0.2.8 — Authenticated Peer Foundation");\n                        ui.label("• Added persistent per-installation Ed25519 signing identity.");\n                        ui.label("• Added explicit fingerprint-confirmed peer approval and revocation primitives.");\n                        ui.label("• Added signed challenge verification and trust-registry tests.");\n                        ui.label("• Network discovery remains untrusted; encrypted sessions are not enabled.");\n                        ui.add_space(8.0);\n                        ui.label("0.2.7 — Network Discovery Stabilization");
                         ui.label("• Connected-instance count now refreshes from the live peer list.");
                         ui.label("• Discovery beacon send failures are visible in network status.");
                         ui.label("• Beacon validation rejects malformed, mismatched, self, and unsupported-protocol announcements.");
@@ -188,7 +188,7 @@ impl eframe::App for DragonApp {
 
         egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Dragon 0.2.7 — Network Discovery Stabilization");
+                ui.label("Dragon 0.2.8 — Authenticated Peer Foundation");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("Local data • No cloud dependency");
                 });
