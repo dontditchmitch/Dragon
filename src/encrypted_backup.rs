@@ -71,7 +71,7 @@ pub fn decrypt_payload(passphrase: &str, container: &[u8]) -> Result<Vec<u8>> {
     let header = &container[..HEADER_LEN];
     let ciphertext = &container[HEADER_LEN..];
 
-    let params = Params::new(64 * 1024, 3, 1, Some(32)).context("configure Argon2id")?;
+    let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|error| anyhow::anyhow!("configure Argon2id: {error:?}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; 32]);
     argon2.hash_password_into(passphrase.as_bytes(), salt, &mut key)
