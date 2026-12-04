@@ -40,7 +40,7 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 
 ## Milestones
 
-### 0 — Reproducible foundations (current)
+### 0 — Reproducible foundations (implemented)
 
 - Establish a byte-level BPE tokenizer with all 256 bytes as fallback tokens.
 - Make merge training deterministic, independent of hash-map iteration order.
@@ -48,7 +48,7 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Define and validate a versionable model configuration.
 - Keep all model artifacts outside the source repository.
 
-### 1 — Tensor and model implementation
+### 1 — Tensor and model implementation (forward-pass foundation implemented; training pending)
 
 - Choose and document a CPU tensor strategy after benchmark prototypes.
 - Implement deterministic parameter initialization with explicit seeds.
@@ -56,7 +56,9 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Add shape, numerical-stability, causality, and gradient tests.
 - Keep the reference implementation simple and inspectable before optimizing.
 
-### 2 — Training engine
+Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Gradient computation and gradient tests remain unimplemented.
+
+### 2 — Training engine (not implemented)
 
 - Implement next-token cross-entropy and backpropagation.
 - Add optimizer state, gradient clipping, learning-rate schedule, batching, and validation.
