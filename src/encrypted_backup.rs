@@ -144,6 +144,7 @@ pub fn create_database_backup(
 ) -> Result<PathBuf> {
     let parent = destination.parent().context("backup destination must have a parent directory")?;
     fs::create_dir_all(parent)?;
+    ensure!(!destination.exists(), "encrypted backup destination already exists");
     fs::create_dir_all(&paths.data)?;
     let snapshot = paths.data.join(format!(".dragon-snapshot-{}.db", uuid::Uuid::new_v4()));
     let snapshot_result = database.snapshot_to(&snapshot);
@@ -151,6 +152,9 @@ pub fn create_database_backup(
         let _ = fs::remove_file(&snapshot);
         return Err(error).context("create consistent SQLite snapshot");
     }
+    let snapshot_size = fs::metadata(&snapshot).context("inspect SQLite snapshot")?.len();
+    ensure!(snapshot_size <= MAX_BACKUP_BYTES.saturating_sub(ARCHIVE_HEADER_LEN) as u64,
+        "database exceeds encrypted backup size limit");
     let db_result = fs::read(&snapshot).context("read SQLite database snapshot");
     let _ = fs::remove_file(&snapshot);
     let db = db_result?;
