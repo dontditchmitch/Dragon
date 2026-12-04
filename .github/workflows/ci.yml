@@ -30,10 +30,10 @@ jobs:
         shell: bash
         run: |
           cargo generate-lockfile
-          if ! git diff --quiet -- Cargo.lock; then
+          git add Cargo.lock
+          if ! git diff --cached --quiet -- Cargo.lock; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add Cargo.lock
             git commit -m "chore: add Cargo.lock [skip ci]"
             git push
           fi
