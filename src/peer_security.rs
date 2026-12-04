@@ -60,7 +60,7 @@ impl PeerSecurity {
                 // appropriate as a substitute for a 32-byte cryptographic seed.
                 let mut bytes = [0u8; 32];
                 getrandom::getrandom(&mut bytes)
-                    .context("obtain cryptographically secure peer identity key material")?;
+                    .map_err(|error| anyhow::anyhow!("obtain cryptographically secure peer identity key material: {error}"))?;
                 file.write_all(hex::encode(bytes).as_bytes())?;
                 file.sync_all()?;
                 SigningKey::from_bytes(&bytes)
