@@ -38,6 +38,7 @@ pub struct PeerSecurity {
     instance_id: Uuid,
     signing_key: SigningKey,
     trust_path: PathBuf,
+    trust_lock_path: PathBuf,
 }
 
 impl PeerSecurity {
@@ -112,6 +113,7 @@ impl PeerSecurity {
             instance_id,
             signing_key,
             trust_path: config_dir.join("trusted-peers.toml"),
+            trust_lock_path: config_dir.join("trusted-peers.lock"),
         })
     }
 
@@ -141,6 +143,8 @@ impl PeerSecurity {
     /// Approve a peer only after the user has independently confirmed its identity
     /// and fingerprint. Discovery alone must never call this method.
     pub fn approve_peer(&self, identity: PeerIdentity, user_confirmed_fingerprint: &str) -> Result<()> {
+        // Serialize the entire read-modify-write transaction across processes.
+        let _registry_lock = self.lock_trust_registry()?;
         if identity.dragon_id != self.dragon_id {
             bail!("cannot pair a peer belonging to a different Dragon identity");
         }
@@ -170,6 +174,8 @@ impl PeerSecurity {
     }
 
     pub fn revoke_peer(&self, instance_id: Uuid) -> Result<bool> {
+        // Keep concurrent approvals/revocations from overwriting each other's updates.
+        let _registry_lock = self.lock_trust_registry()?;
         let mut doc = self.load_trust()?;
         let removed = doc.peers.remove(&instance_id).is_some();
         if removed { self.save_trust(&doc)?; }
@@ -184,6 +190,22 @@ impl PeerSecurity {
         Ok(self.load_trust()?.peers.get(&instance_id)
             .map(|peer| peer.identity.public_key.eq_ignore_ascii_case(public_key_hex))
             .unwrap_or(false))
+    }
+
+    fn lock_trust_registry(&self) -> Result<fs::File> {
+        // std's OS-backed file lock is automatically released when this handle drops,
+        // including process termination. Unlike lock files based on create_new, it
+        // cannot remain permanently stale after a crash.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.trust_lock_path)
+            .with_context(|| format!("open trust-registry lock {}", self.trust_lock_path.display()))?;
+        file.lock()
+            .with_context(|| format!("lock trust registry {}", self.trust_path.display()))?;
+        Ok(file)
     }
 
     fn load_trust(&self) -> Result<TrustDocument> {
@@ -343,6 +365,35 @@ mod tests {
         assert!(!a.is_trusted(b_id, &identity.public_key).unwrap());
         fs::remove_dir_all(dir_a).unwrap();
         fs::remove_dir_all(dir_b).unwrap();
+    }
+
+    #[test]
+    fn concurrent_approvals_preserve_every_peer() {
+        let owner_dir = temp_dir();
+        let peer_dirs: Vec<_> = (0..8).map(|_| temp_dir()).collect();
+        let dragon = Uuid::new_v4();
+        let owner = std::sync::Arc::new(
+            PeerSecurity::load_or_create(&owner_dir, dragon, Uuid::new_v4()).unwrap()
+        );
+        let peers: Vec<_> = peer_dirs.iter().map(|dir| {
+            let instance = Uuid::new_v4();
+            let security = PeerSecurity::load_or_create(dir, dragon, instance).unwrap();
+            let identity = PeerIdentity {
+                dragon_id: dragon,
+                instance_id: instance,
+                hostname: "concurrent-test-peer".into(),
+                public_key: security.public_key_hex(),
+            };
+            (identity, security.fingerprint())
+        }).collect();
+        let workers: Vec<_> = peers.into_iter().map(|(identity, fingerprint)| {
+            let owner = owner.clone();
+            std::thread::spawn(move || owner.approve_peer(identity, &fingerprint).unwrap())
+        }).collect();
+        for worker in workers { worker.join().unwrap(); }
+        assert_eq!(owner.trusted_peers().unwrap().len(), 8);
+        fs::remove_dir_all(owner_dir).unwrap();
+        for dir in peer_dirs { fs::remove_dir_all(dir).unwrap(); }
     }
 
     #[test]

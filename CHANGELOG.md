@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Serialize trust-registry approval and revocation transactions with an OS-backed file lock that is released automatically when a process exits.
+- Add a concurrent-approval regression test proving updates from multiple processes/threads are not lost.
 - Retry bounded incomplete reads when another process is creating the installation key; fail closed if the key is not complete within two seconds.
 - Add a concurrent key-creation regression test proving simultaneous starters converge on one identity.
 - Write trust-registry updates through unique, exclusively created temporary files.
