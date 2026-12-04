@@ -4,7 +4,9 @@
 //! runtime. The first milestone establishes a reproducible tokenizer and a
 //! validated model configuration before tensor execution and training arrive.
 pub mod model_config;
+pub mod tensor;
 pub mod tokenizer;
 
 pub use model_config::{ModelConfig, ModelConfigError};
+pub use tensor::{Tensor2D, TensorError};
 pub use tokenizer::{Tokenizer, TokenizerError};
