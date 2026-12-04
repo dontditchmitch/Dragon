@@ -74,10 +74,14 @@ impl NodeState {
     }
 
     pub fn start_discovery(&self, identity: Identity) -> Result<()> {
-        let socket = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).with_context(|| {
-            format!(
+        let socket = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).map_err(|error| {
+            // Without this the Network page would say "Starting local discovery…" forever.
+            if let Ok(mut current) = self.discovery_status.lock() {
+                *current = format!("Local discovery unavailable: {error}");
+            }
+            anyhow::Error::new(error).context(format!(
                 "bind Dragon discovery UDP port {DISCOVERY_PORT}; another Dragon instance may already be running on this computer"
-            )
+            ))
         })?;
         socket.set_broadcast(true)?;
         socket.set_nonblocking(true)?;
@@ -122,14 +126,21 @@ impl NodeState {
                         last_beacon = Instant::now();
                     }
 
-                    match socket.recv_from(&mut buf) {
-                        Ok((len, addr)) => {
-                            Self::accept_beacon(&buf[..len], addr, &identity, &peers)
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                        Err(error) => {
-                            if let Ok(mut current) = status.lock() {
-                                *current = format!("Discovery receive error: {error}");
+                    // Drain queued datagrams, but cap work per pass. A continuously
+                    // replenished socket queue must not starve beacon scheduling or
+                    // stale-peer expiry.
+                    const MAX_DATAGRAMS_PER_PASS: usize = 128;
+                    for _ in 0..MAX_DATAGRAMS_PER_PASS {
+                        match socket.recv_from(&mut buf) {
+                            Ok((len, addr)) => {
+                                Self::accept_beacon(&buf[..len], addr, &identity, &peers)
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(error) => {
+                                if let Ok(mut current) = status.lock() {
+                                    *current = format!("Discovery receive error: {error}");
+                                }
+                                break;
                             }
                         }
                     }

@@ -36,7 +36,10 @@ impl AppPaths {
     }
 }
 
+/// `#[serde(default)]` lets an existing dragon.toml that predates a newly added
+/// setting still load, instead of failing startup with a missing-field error.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub display_name: String,
     pub cpu_worker_limit: usize,
@@ -70,5 +73,18 @@ impl Settings {
     pub fn save(&self, path: &Path) -> Result<()> {
         fs::write(path, toml::to_string_pretty(self)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_config_missing_new_fields_still_loads() {
+        let settings: Settings = toml::from_str("display_name = \"Custom\"\n").unwrap();
+        assert_eq!(settings.display_name, "Custom");
+        assert_eq!(settings.cpu_worker_limit, Settings::default().cpu_worker_limit);
+        assert!(settings.require_approval_for_destructive_actions);
     }
 }
