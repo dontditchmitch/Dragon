@@ -39,7 +39,7 @@ pub fn stage_and_handoff(paths:&AppPaths,settings:&Settings,database:&Database,b
 
 fn version_tuple(value:&str)->Result<Vec<u64>>{
     let core=value.trim().trim_start_matches('v').split('-').next().unwrap_or("");
-    let parts:Result<Vec<u64>,_>=core.split('.').map(str::parse::<u64>).collect();
+    let parts:std::result::Result<Vec<u64>,_>=core.split('.').map(str::parse::<u64>).collect();
     let mut parts=parts.context("update versions must use numeric dot-separated components")?;
     anyhow::ensure!(!parts.is_empty()&&!core.is_empty(),"version is empty");
     while parts.len()<4 {parts.push(0);} Ok(parts)
