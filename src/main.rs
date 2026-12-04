@@ -6,6 +6,7 @@ mod diagnostics;
 mod hardware;
 mod memory;
 mod network;
+mod peer_security;
 mod updater;
 mod update_cache;
 
@@ -36,7 +37,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    let node = network::NodeState::standalone_main(identity.clone());
+    let peer_security = peer_security::PeerSecurity::load_or_create(&paths.config, identity.dragon_id, identity.instance_id)?;\n    let node = network::NodeState::standalone_main(identity.clone());
     if let Err(error) = node.start_discovery(identity.clone()) {
         let message = format!("{error:#}");
         let _ = database.record_diagnostic("warning", "network", "Local discovery could not start", Some(&message));
@@ -45,7 +46,7 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(dragon_id = %identity.dragon_id, instance_id = %identity.instance_id,
         hostname = %identity.hostname, "Dragon initialized");
 
-    let app = app::DragonApp::new(identity, hardware, node, database, settings);
+    let app = app::DragonApp::new(identity, hardware, node, database, settings, peer_security);
     eframe::run_native("Dragon", eframe::NativeOptions::default(),
         Box::new(move |_cc| Ok(Box::new(app))))
         .map_err(|error| anyhow::anyhow!("Failed to start Dragon desktop interface: {error:?}"))?;
