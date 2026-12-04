@@ -1,0 +1,85 @@
+# Dragon 0.2.8
+
+Dragon is an early Rust desktop foundation for a portable, local-first personal assistant. This release focuses on the desktop shell, local persistence, diagnostics and backups, stabilized LAN peer discovery, and the verification/cache foundations for signed updates.
+
+## Current capabilities
+
+- Native desktop dashboard built with `eframe`/`egui`.
+- Local configuration and per-installation identity.
+- SQLite-backed memory/task/diagnostic storage.
+- Startup diagnostics and crash-report logging.
+- Automatic local database/configuration backups with integrity checking and retention.
+- IPv4 UDP LAN discovery for installations sharing the same `dragon_id` (UDP port 45872), with live peer-count refresh, visible beacon-send errors, and stricter beacon validation.
+- Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, and a local cache for verified artifacts.
+- Windows PowerShell and Linux build-and-launch scripts.
+
+## Dragon's own language model
+
+Dragon's LLM is being developed from scratch. The repository now contains the first native foundations: a deterministic byte-level BPE tokenizer and a validated decoder-only Transformer configuration. These components do not load pretrained weights and are not yet a functioning neural network, trainer, or inference engine. See [the Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md) for the staged implementation and artifact policy.
+
+The desktop application remains usable without a trained Dragon checkpoint. Training data and model checkpoints are local artifacts and must not be committed to Git.
+
+## Peer security status
+
+Each installation has a persistent Ed25519 signing identity and a local explicit trust registry. Key creation and trust updates are hardened against concurrent writers; Unix private-key and temporary registry files use restrictive permissions. The Network page displays the local public-key fingerprint and trusted-peer count. These are local primitives only: there is no on-wire pairing protocol, encrypted session transport, or UI approval flow. LAN discovery remains unauthenticated.
+
+Dragon's Noise XX identity-binding and pairing design is documented in `docs/SECURE-PEER-PROTOCOL.md` and `docs/NOISE-IDENTITY-BINDING.md`. Snow 0.10.0 is the candidate Noise implementation; it has not received a formal security audit and has a Rust 1.85 MSRV. Dependency adoption is gated on lockfile and cross-platform CI verification.
+
+## Bounded peer framing foundation
+
+`src/peer_frame.rs` provides a strict four-byte big-endian length prefix and a 64 KiB maximum frame size. It rejects empty and oversized frames before payload allocation and detects truncated payloads. This is framing only, not encryption or authentication; it must only be used inside a successfully authenticated transport.
+
+## Important limitations
+
+This is a foundation release, not a complete distributed assistant. LAN discovery is **not** secure pairing and does not provide authenticated or encrypted peer transport. There is no distributed consensus, Main Body election, shared-memory replication, peer-to-peer package serving, or automatic update installation/rollback. The update verification code requires a configured trusted public key and update endpoint before it can be used operationally. Do not expose the discovery port to the public internet.
+
+## Requirements
+
+- A current stable Rust toolchain and Cargo.
+- Windows or Linux. The included CI workflow checks both platforms; other platforms are not currently validated by this repository.
+
+## Build and run
+
+Windows PowerShell:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\\build-and-launch.ps1
+```
+
+Or double-click `Launch-Dragon.cmd`.
+
+Linux:
+
+```bash
+chmod +x build-and-launch.sh
+./build-and-launch.sh
+```
+
+The scripts build the optimized release executable and launch it only after a successful build. The Windows script offers portable mode, which stores runtime data alongside the executable.
+
+## LAN discovery
+
+Dragon instances discover one another only when they share the same `dragon_id`; each installation must retain its own unique `instance_id`. Discovery uses IPv4 broadcast on UDP port `45872`. Private-network firewall rules and Wi-Fi client isolation can affect discovery. This discovery mechanism is unauthenticated and must not be treated as a trust boundary. Peer identity code also provides role-separated Ed25519 signatures over deterministic, validated canonical session context; it is not yet connected to a Noise transport, and does not by itself establish an encrypted or authenticated network session.
+
+## Data and safety
+
+Runtime data, local databases, logs, backups, update caches, machine identity, training corpora, and model checkpoints belong to the local installation or external artifact storage and must not be committed. Never commit signing keys, private keys, tokens, or personal data. See `.gitignore` for exclusions.
+
+Backups are local in this release. Verify a backup before relying on it, and preserve a separate copy of important data. Update package verification is not the same as a safe installer; installation remains out of scope for 0.2.6.
+
+## Development
+
+```bash
+cargo check --locked --all-targets
+cargo test --locked --all-targets
+```
+
+A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions runs checks and tests on Windows and Ubuntu.
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+
+## Assistant foundation
+
+Dragon now includes a local conversation interface, persistent conversation history, and a bounded model-agnostic inference worker. No model weights or external inference runtime are bundled yet; the interface reports that clearly. The intended backend is Dragon's own language model trained from scratch.
