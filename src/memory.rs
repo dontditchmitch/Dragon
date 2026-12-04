@@ -235,3 +235,13 @@ mod consensus_store_tests {
         assert_eq!(db.load_consensus_state(dragon).unwrap(), next_term);
     }
 }
+
+/// Create an isolated in-memory database for unit tests.
+#[cfg(test)]
+pub fn open_temp_database() -> Database {
+    let database = Database {
+        connection: Connection::open_in_memory().expect("open in-memory test database"),
+    };
+    database.initialize().expect("initialize in-memory test database");
+    database
+}
