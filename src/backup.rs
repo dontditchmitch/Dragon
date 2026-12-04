@@ -53,7 +53,11 @@ impl BackupManager {
             let _ = fs::remove_dir_all(&destination);
             return Err(error);
         }
-        self.prune()?;
+        // The new backup is already complete and verified. A failure to delete an
+        // old one must not make the caller report the whole backup as failed.
+        if let Err(error) = self.prune() {
+            tracing::warn!("could not prune old backups: {error:#}");
+        }
         Ok(destination)
     }
 

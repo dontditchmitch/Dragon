@@ -11,6 +11,9 @@
 - Flush temporary data before replacement and the containing directory on Unix.
 - Use Windows replace-existing file semantics for repeated trust approvals and revocations.
 - Restrict temporary registry files to owner read/write on Unix and clean up failed writes.
+- Remove a newly created identity key file if writing it fails (for example on a full disk), so a partial key can no longer block every later start.
+- Log, instead of failing, an error while pruning old backups after a new backup has completed and verified.
+- Show the Cargo package version in the footer instead of a hard-coded string.
 
 
 ## 0.2.8 — Authenticated Peer Foundation
