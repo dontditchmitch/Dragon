@@ -2,6 +2,7 @@
 //! This module does not open network sessions; it provides the primitives that
 //! a future authenticated transport must call before accepting a peer.
 use anyhow::{bail, Context, Result};
+use curve25519_dalek::montgomery::MontgomeryPoint;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -104,6 +105,8 @@ pub struct PeerSecurity {
     dragon_id: Uuid,
     instance_id: Uuid,
     signing_key: SigningKey,
+    noise_static_private: [u8; 32],
+    noise_static_public: [u8; 32],
     trust_path: PathBuf,
     trust_lock_path: PathBuf,
 }
@@ -186,14 +189,20 @@ impl PeerSecurity {
             fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))
                 .with_context(|| format!("restrict private peer key permissions {}", key_path.display()))?;
         }
+        let (noise_static_private, noise_static_public) = load_or_create_noise_static_key(config_dir)?;
         Ok(Self {
             dragon_id,
             instance_id,
             signing_key,
+            noise_static_private,
+            noise_static_public,
             trust_path: config_dir.join("trusted-peers.toml"),
             trust_lock_path: config_dir.join("trusted-peers.lock"),
         })
     }
+
+    pub fn noise_static_public_key(&self) -> [u8; 32] { self.noise_static_public }
+    pub(crate) fn noise_static_private_key(&self) -> &[u8; 32] { &self.noise_static_private }
 
     pub fn public_key_hex(&self) -> String {
         hex::encode(self.signing_key.verifying_key().to_bytes())
@@ -371,6 +380,22 @@ impl PeerSecurity {
 }
 
 
+fn load_or_create_noise_static_key(config_dir: &Path) -> Result<([u8; 32], [u8; 32])> {
+ let path=config_dir.join("noise-static.key"); let mut o=OpenOptions::new(); o.write(true).create_new(true);
+ #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+ let private=match o.open(&path) {
+  Ok(mut f)=>{ let mut k=[0u8;32]; let r=(||->Result<()> { getrandom::getrandom(&mut k).map_err(|e|anyhow::anyhow!("obtain Noise key from OS CSPRNG: {e}"))?; f.write_all(hex::encode(k).as_bytes())?; f.sync_all()?; Ok(()) })(); if let Err(e)=r { drop(f); let _=fs::remove_file(&path); return Err(e); } k },
+  Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{ let m=fs::symlink_metadata(&path)?; if !m.file_type().is_file()||m.len()!=64 { bail!("Noise static key must be a regular 64-byte hex file"); } let mut found=None; for n in 0..80 { let s=fs::read_to_string(&path)?; if s.len()==64 { let b=hex::decode(s).context("invalid Noise key hex")?; found=Some(<[u8;32]>::try_from(b).map_err(|_|anyhow::anyhow!("Noise key must be 32 bytes"))?); break; } if n<79 { std::thread::sleep(std::time::Duration::from_millis(25)); } } found.context("concurrent Noise key creation incomplete after two seconds")? },
+  Err(e)=>return Err(e).context("create Noise static key file"),
+ };
+ #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&path,fs::Permissions::from_mode(0o600))?; }
+ let public=MontgomeryPoint::mul_base_clamped(private).to_bytes(); Ok((private,public))
+}
+
+#[cfg(test)] mod noise_key_tests { use super::*;
+ #[test] fn noise_key_persists() { let d=std::env::temp_dir().join(format!("dragon-noise-{}",Uuid::new_v4())); fs::create_dir_all(&d).unwrap(); let a=load_or_create_noise_static_key(&d).unwrap(); let b=load_or_create_noise_static_key(&d).unwrap(); assert_eq!(a,b); assert_eq!(fs::metadata(d.join("noise-static.key")).unwrap().len(),64); fs::remove_dir_all(d).unwrap(); }
+ #[test] fn malformed_noise_key_fails_closed() { let d=std::env::temp_dir().join(format!("dragon-noise-bad-{}",Uuid::new_v4())); fs::create_dir_all(&d).unwrap(); fs::write(d.join("noise-static.key"),"bad").unwrap(); assert!(load_or_create_noise_static_key(&d).is_err()); fs::remove_dir_all(d).unwrap(); }
+}
 #[cfg(not(windows))]
 fn replace_file(source: &Path, destination: &Path) -> Result<()> {
     fs::rename(source, destination)?;

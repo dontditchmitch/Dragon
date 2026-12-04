@@ -647,6 +647,7 @@ version = "0.2.8"
 dependencies = [
  "anyhow",
  "chrono",
+ "curve25519-dalek",
  "ed25519-dalek",
  "eframe",
  "hex",

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Add a persistent per-installation X25519 static key for future Noise XX sessions, generated from the OS CSPRNG and stored separately from the Ed25519 identity.
+- Restrict the Noise private-key file to owner read/write on Unix; use exclusive creation, bounded concurrent-creation reads, and fail-closed integrity checks.
+- Add persistence and malformed-key regression tests for the Noise static key.
 - Bind the selected Noise XX cipher suite identifier into the canonical peer-authentication context to prevent suite/downgrade ambiguity.
 - Add deterministic, length-delimited canonical peer session-context encoding with sorted capabilities and strict validation of protocol version, peer identities, capability bounds, and 32-byte handshake hash.
 - Add role-separated Ed25519 session-context signing and verification helpers to prevent initiator/responder reflection; helpers are not yet wired to a Noise transport.

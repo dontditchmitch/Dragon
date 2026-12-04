@@ -72,3 +72,6 @@ cargo test --locked --all-targets
 A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions runs checks and tests on Windows and Ubuntu.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+
+Noise transport foundation: Dragon now persists a separate installation-local X25519 static key in `noise-static.key`. It is not derived from or synchronized with the Ed25519 identity. Encrypted Noise transport is not yet integrated.
