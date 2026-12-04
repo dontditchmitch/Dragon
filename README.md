@@ -13,6 +13,12 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 - Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, and a local cache for verified artifacts.
 - Windows PowerShell and Linux build-and-launch scripts.
 
+## Dragon's own language model
+
+Dragon's LLM is being developed from scratch. The repository now contains the first native foundations: a deterministic byte-level BPE tokenizer and a validated decoder-only Transformer configuration. These components do not load pretrained weights and are not yet a functioning neural network, trainer, or inference engine. See [the Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md) for the staged implementation and artifact policy.
+
+The desktop application remains usable without a trained Dragon checkpoint. Training data and model checkpoints are local artifacts and must not be committed to Git.
+
 ## Peer security status
 
 Each installation has a persistent Ed25519 signing identity and a local explicit trust registry. Key creation and trust updates are hardened against concurrent writers; Unix private-key and temporary registry files use restrictive permissions. The Network page displays the local public-key fingerprint and trusted-peer count. These are local primitives only: there is no on-wire pairing protocol, encrypted session transport, or UI approval flow. LAN discovery remains unauthenticated.
@@ -58,7 +64,7 @@ Dragon instances discover one another only when they share the same `dragon_id`;
 
 ## Data and safety
 
-Runtime data, local databases, logs, backups, update caches, and machine identity belong to the local installation and must not be committed. Never commit signing keys, private keys, tokens, or personal data. See `.gitignore` for exclusions.
+Runtime data, local databases, logs, backups, update caches, machine identity, training corpora, and model checkpoints belong to the local installation or external artifact storage and must not be committed. Never commit signing keys, private keys, tokens, or personal data. See `.gitignore` for exclusions.
 
 Backups are local in this release. Verify a backup before relying on it, and preserve a separate copy of important data. Update package verification is not the same as a safe installer; installation remains out of scope for 0.2.6.
 
@@ -72,6 +78,3 @@ cargo test --locked --all-targets
 A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions runs checks and tests on Windows and Ubuntu.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
-
-
-Noise transport foundation: Dragon now persists a separate installation-local X25519 static key in `noise-static.key`. It is not derived from or synchronized with the Ed25519 identity. Encrypted Noise transport is not yet integrated.
