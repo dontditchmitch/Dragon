@@ -169,11 +169,16 @@ impl PeerSecurity {
 
     fn load_trust(&self) -> Result<TrustDocument> {
         if !self.trust_path.exists() { return Ok(TrustDocument::default()); }
-        let raw = fs::read_to_string(&self.trust_path)
-            .with_context(|| format!("read trust registry {}", self.trust_path.display()))?;
-        if raw.len() > 1024 * 1024 {
+        let metadata = fs::symlink_metadata(&self.trust_path)
+            .with_context(|| format!("inspect trust registry {}", self.trust_path.display()))?;
+        if !metadata.file_type().is_file() {
+            bail!("trusted-peer registry must be a regular file");
+        }
+        if metadata.len() > 1024 * 1024 {
             bail!("trusted-peer registry exceeds the 1 MiB safety limit");
         }
+        let raw = fs::read_to_string(&self.trust_path)
+            .with_context(|| format!("read trust registry {}", self.trust_path.display()))?;
         let doc: TrustDocument = toml::from_str(&raw).context("invalid trusted-peers.toml")?;
         if doc.version > 1 { bail!("trusted-peer registry version is newer than this Dragon build"); }
         for (instance_id, peer) in &doc.peers {
