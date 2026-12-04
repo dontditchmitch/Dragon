@@ -61,7 +61,12 @@ impl BackupManager {
         Ok(destination)
     }
 
-    /// Create a client-side encrypted database snapshot at the selected destination.\n    pub fn create_encrypted(&self, paths: &AppPaths, database: &Database, destination: &Path, passphrase: &str) -> Result<PathBuf> {\n        crate::encrypted_backup::create_database_backup(paths, database, destination, passphrase)\n    }\n\n    pub fn latest_backup_age(&self) -> Option<Duration> {
+    /// Create a client-side encrypted database snapshot at the selected destination.
+    pub fn create_encrypted(&self, paths: &AppPaths, database: &Database, destination: &Path, passphrase: &str) -> Result<PathBuf> {
+        crate::encrypted_backup::create_database_backup(paths, database, destination, passphrase)
+    }
+
+    pub fn latest_backup_age(&self) -> Option<Duration> {
         let newest = self.backup_directories().into_iter().next()?;
         let modified = fs::metadata(newest).ok()?.modified().ok()?;
         let time: DateTime<Utc> = modified.into();
