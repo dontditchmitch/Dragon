@@ -30,7 +30,7 @@ impl DragonApp {
         ui.label(description);
         ui.add_space(12.0);
         ui.group(|ui| {
-            ui.label("This section is reserved in the Dragon 0.1 foundation.");
+            ui.label("This capability is planned for a later Dragon release.");
             ui.label("Its functionality will be added in a later development stage.");
         });
     }
@@ -61,12 +61,14 @@ impl DragonApp {
         ui.label(format!("Destructive action approval: {}", self.settings.require_approval_for_destructive_actions));
         ui.add_space(8.0);
         ui.label("Local peer discovery is active; leadership and replication are not active yet.");
-        ui.label("Dragon currently runs safely as a single-node Main Body.");
+        ui.label("This installation is standalone. Main Body leadership is not active until consensus is implemented.");
     }
 }
 
 impl eframe::App for DragonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Keep the dashboard count derived from the current, expiring peer list.
+        self.node.refresh_count();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("🐉 Dragon");
@@ -143,7 +145,13 @@ impl eframe::App for DragonApp {
                     }
                     Page::Changelog => {
                         ui.heading("Dragon Changelog");
-                        ui.label("0.2.0 — Network Discovery Foundation");
+                        ui.label("0.2.7 — Network Discovery Stabilization");
+                        ui.label("• Connected-instance count now refreshes from the live peer list.");
+                        ui.label("• Discovery beacon send failures are visible in network status.");
+                        ui.label("• Beacon validation rejects malformed, mismatched, self, and unsupported-protocol announcements.");
+                        ui.label("• Added focused discovery validation tests.");
+                        ui.add_space(8.0);
+                        ui.label("0.2.6 — Distributed Update Foundation");
                         ui.label("• Added same-Dragon LAN discovery beacons and live peer status.");
                         ui.label("• Added stale peer expiry and discovery diagnostics.");
                         ui.label("• Preserved recovery and diagnostics from 0.1.1.");
@@ -180,7 +188,7 @@ impl eframe::App for DragonApp {
 
         egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Dragon 0.2.6 — Distributed Update Foundation");
+                ui.label("Dragon 0.2.7 — Network Discovery Stabilization");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("Local data • No cloud dependency");
                 });
