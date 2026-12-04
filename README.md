@@ -15,7 +15,7 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 
 ## Dragon's own language model
 
-Dragon's LLM is being developed from scratch. The repository now contains the first native foundations: a deterministic byte-level BPE tokenizer and a validated decoder-only Transformer configuration. These components do not load pretrained weights and are not yet a functioning neural network, trainer, or inference engine. See [the Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md) for the staged implementation and artifact policy.
+Dragon's LLM is being developed from scratch. Native foundations include a deterministic byte-level BPE tokenizer, validated decoder-only Transformer configuration, a dependency-free f32 CPU tensor core, RoPE and causal attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns vocabulary logits. Training primitives now include next-token cross-entropy and logits gradients, deterministic token batching, gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with serializable optimizer state. The reference model is randomly initialized and is not trained; the decoder still lacks a backward pass, so these components do not yet form an end-to-end training loop or useful chat model. See [the Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md) for the staged implementation and artifact policy.
 
 The desktop application remains usable without a trained Dragon checkpoint. Training data and model checkpoints are local artifacts and must not be committed to Git.
 
@@ -79,7 +79,6 @@ A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions run
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-
 ## Assistant foundation
 
-Dragon now includes a local conversation interface, persistent conversation history, and a bounded model-agnostic inference worker. No model weights or external inference runtime are bundled yet; the interface reports that clearly. The intended backend is Dragon's own language model trained from scratch.
+Dragon includes a local conversation interface, persistent conversation history, and a bounded model-agnostic inference worker. No trained model weights or external inference runtime are bundled; the interface reports that clearly. The intended backend is Dragon's own language model trained from scratch.

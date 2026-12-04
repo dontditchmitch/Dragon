@@ -1,4 +1,17 @@
 ## Unreleased
+
+- Add native LLM training primitives: stable next-token cross-entropy and logits gradients, sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with serializable optimizer state.
+- Verify the cross-entropy logits derivative against finite differences.
+- Document that full Transformer backpropagation, end-to-end training, model checkpoints, and production inference remain pending.
+
+## Unreleased
+
+- Add Dragon's first complete decoder-only Transformer forward pass with deterministic initialization, tied embeddings, per-position logits, and greedy next-token selection.
+- Enforce a conservative reference-model parameter ceiling and validate token IDs, empty inputs, and context bounds before inference.
+- Keep the untrained reference model separate from the Assistant UI; training, checkpoint loading, and useful generation are not yet available.
+- Extend decoder tests for finite logits, reproducibility, causal prefix invariance, greedy token bounds, invalid inputs, context overflow, and model-size limits.
+
+## Unreleased
 - Begin Dragon's from-scratch LLM program with a deterministic byte-level BPE tokenizer and validated decoder-only Transformer configuration; no pretrained weights or external model runtime are used by these foundations.
 - Document staged model, training, evaluation, data provenance, checkpoint recovery, and local deployment requirements.
 - Fix a mutability error in the coordination restart regression test that caused both Windows and Ubuntu CI checks to fail.
