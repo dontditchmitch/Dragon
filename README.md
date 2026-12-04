@@ -13,17 +13,19 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 - Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, and a local cache for verified artifacts.
 - Windows PowerShell and Linux build-and-launch scripts.
 
-## 0.2.8 peer-security foundation
+## Peer security status
 
-Each installation now creates a persistent Ed25519 signing key stored separately in `config/peer-identity.key` (excluded from Git). Key creation uses exclusive file creation to avoid overwriting a concurrently created identity; competing processes retry bounded incomplete reads and converge on the completed key. Unix permissions are applied at creation and re-applied when loaded. The trust registry is size-bounded, must be a regular file, validates stored Ed25519 public keys and installation-ID consistency, and refuses silent replacement of a pinned key. The Network page displays a short public-key fingerprint and trusted-peer count. The local trust registry supports explicit fingerprint-confirmed approval and revocation, and the security module can sign and verify challenge messages. Registry updates use unique temporary files and platform-specific replace-existing semantics, including on Windows. Approval and revocation read-modify-write operations are serialized with an OS-backed lock that is released automatically when the owning process exits. These are local primitives only: there is not yet an on-wire pairing protocol, encrypted session transport, or a UI approval flow. The security hardening does not make LAN discovery authenticated. Do not treat discovered peers as trusted.
+Each installation has a persistent Ed25519 signing identity and a local explicit trust registry. Key creation and trust updates are hardened against concurrent writers; Unix private-key and temporary registry files use restrictive permissions. The Network page displays the local public-key fingerprint and trusted-peer count. These are local primitives only: there is no on-wire pairing protocol, encrypted session transport, or UI approval flow. LAN discovery remains unauthenticated.
 
-## 0.2.8 network-discovery notes
+Dragon's Noise XX identity-binding and pairing design is documented in `docs/SECURE-PEER-PROTOCOL.md` and `docs/NOISE-IDENTITY-BINDING.md`. Snow 0.10.0 is the candidate Noise implementation; it has not received a formal security audit and has a Rust 1.85 MSRV. Dependency adoption is gated on lockfile and cross-platform CI verification.
 
-Discovery beacons are still unauthenticated announcements, not trusted connections. The current implementation supports one discovery listener per machine because it binds the fixed UDP port directly; running multiple Dragon processes on the same computer is not yet supported. Discovery is IPv4 broadcast only. An on-wire authenticated pairing protocol, encrypted sessions, consensus, Main Body election, and shared-memory replication remain future work.
+## Bounded peer framing foundation
+
+`src/peer_frame.rs` provides a strict four-byte big-endian length prefix and a 64 KiB maximum frame size. It rejects empty and oversized frames before payload allocation and detects truncated payloads. This is framing only, not encryption or authentication; it must only be used inside a successfully authenticated transport.
 
 ## Important limitations
 
-This is a foundation release, not a complete distributed assistant. LAN discovery is **not** secure pairing and does not provide authenticated or encrypted peer transport. There is no distributed consensus, Main Body election, shared-memory replication, peer-to-peer package serving, or automatic update installation/rollback in this release. The update verification code requires a configured trusted public key and update endpoint before it can be used operationally. Do not expose the discovery port to the public internet.
+This is a foundation release, not a complete distributed assistant. LAN discovery is **not** secure pairing and does not provide authenticated or encrypted peer transport. There is no distributed consensus, Main Body election, shared-memory replication, peer-to-peer package serving, or automatic update installation/rollback. The update verification code requires a configured trusted public key and update endpoint before it can be used operationally. Do not expose the discovery port to the public internet.
 
 ## Requirements
 
@@ -36,7 +38,7 @@ Windows PowerShell:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-.\build-and-launch.ps1
+.\\build-and-launch.ps1
 ```
 
 Or double-click `Launch-Dragon.cmd`.
@@ -63,8 +65,8 @@ Backups are local in this release. Verify a backup before relying on it, and pre
 ## Development
 
 ```bash
-cargo check --all-targets
-cargo test --all-targets
+cargo check --locked --all-targets
+cargo test --locked --all-targets
 ```
 
 A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions runs checks and tests on Windows and Ubuntu.
