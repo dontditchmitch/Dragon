@@ -137,15 +137,20 @@ const ARCHIVE_HEADER_LEN: usize = 8 + 1 + 8;
 /// Create a portable encrypted snapshot containing the SQLite database only.
 /// Device identity, configuration, logs, caches, and credentials are excluded.
 pub fn create_database_backup(
-    _paths: &AppPaths,
+    paths: &AppPaths,
     database: &Database,
     destination: &Path,
     passphrase: &str,
 ) -> Result<PathBuf> {
     let parent = destination.parent().context("backup destination must have a parent directory")?;
     fs::create_dir_all(parent)?;
-    let snapshot = parent.join(format!(".dragon-snapshot-{}.db", uuid::Uuid::new_v4()));
-    database.snapshot_to(&snapshot).context("create consistent SQLite snapshot")?;
+    fs::create_dir_all(&paths.data)?;
+    let snapshot = paths.data.join(format!(".dragon-snapshot-{}.db", uuid::Uuid::new_v4()));
+    let snapshot_result = database.snapshot_to(&snapshot);
+    if let Err(error) = snapshot_result {
+        let _ = fs::remove_file(&snapshot);
+        return Err(error).context("create consistent SQLite snapshot");
+    }
     let db_result = fs::read(&snapshot).context("read SQLite database snapshot");
     let _ = fs::remove_file(&snapshot);
     let db = db_result?;
@@ -237,10 +242,27 @@ pub fn activate_staged_restore(paths: &AppPaths, staged_database: &Path) -> Resu
     let stamp = Utc::now().format("%Y%m%d-%H%M%S-%f");
     let recovery = paths.data.join(format!("dragon-pre-restore-{stamp}.db"));
     let live = Connection::open(&paths.database).context("open live database for recovery snapshot")?;
+    let (busy, _log_frames, _checkpointed): (i64, i64, i64) =
+        live.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    ensure!(busy == 0, "live database WAL is busy; refusing to activate restore");
     let recovery_name = recovery.to_string_lossy().into_owned();
     live.execute("VACUUM INTO ?1", [&recovery_name])
         .context("create consistent pre-restore recovery snapshot")?;
     drop(live);
+
+    // SQLite sidecars belong to the old database. Remove them only after the
+    // checkpoint and recovery snapshot have completed, before the new DB is moved in.
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = paths.database.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match fs::remove_file(PathBuf::from(sidecar)) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error).context("remove old SQLite sidecar before restore"),
+        }
+    }
     let displaced = paths.data.join(format!(".dragon-displaced-{stamp}.db"));
     fs::rename(&paths.database, &displaced)
         .context("cannot replace live database; ensure Dragon is stopped")?;
