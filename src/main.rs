@@ -5,6 +5,7 @@ mod config;
 mod coordination;
 mod core;
 mod diagnostics;
+mod encrypted_backup;
 mod hardware;
 mod intelligence;
 mod memory;

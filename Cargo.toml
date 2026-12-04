@@ -23,5 +23,9 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 ed25519-dalek = "2"
 sha2 = "0.10"
 hex = "0.4"
+
+# Client-side encrypted backup envelope
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
 getrandom = "0.2"
 curve25519-dalek = "4.1"
