@@ -1,3 +1,9 @@
+## Unreleased
+- Restore the distributed-coordination safety state machine with configured membership, monotonic terms, one vote per term, log freshness, majority election, higher-term step-down, and quorum-gated commit indexes.
+- Add a restart constructor that restores only durable term, vote, and commit index; leadership and in-flight election votes are deliberately cleared after restart.
+- Correct stale-term regression coverage to advance the local term before asserting rejection of an older request.
+- Keep network elections and automatic promotion disabled until authenticated transport and serialized durable coordination are integrated.
+
 # Changelog
 
 ## Unreleased
