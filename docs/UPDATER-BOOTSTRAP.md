@@ -1,6 +1,10 @@
-# Independent updater and automatic update flow
+# Independent updater and live update client
 
-Dragon's automatic update path is opt-in and disabled by default. To enable it, set these keys in `config/dragon.toml`:
+Dragon's update discovery and installation are separate operations. Automatic checks are opt-in and disabled by default. Installing any release always requires an explicit user action in the desktop Updates page.
+
+## Client configuration
+
+Set these keys in `config/dragon.toml` after the release service has been provisioned:
 
 ```toml
 auto_update_enabled = true
@@ -9,10 +13,18 @@ update_public_key_hex = "<32-byte Ed25519 public key as 64 hex characters>"
 update_channel = "stable"
 ```
 
-The endpoint and public key must be provisioned by the release operator; Dragon does not ship a fabricated endpoint or trust key. The signed manifest format is `UpdateManifest` containing the exact UTF-8 `signed_payload` and hex Ed25519 `signature_hex`. The payload is a `SignedRelease` JSON object. The package URL must be HTTPS, its target must match the current OS/architecture, and the downloaded package must be the directly executable Dragon binary for that target (not an archive). Its SHA-256 must match the signed manifest.
+The endpoint and public key must be provisioned by the release operator; Dragon does not ship a fabricated endpoint or trust key. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the user's explicit **Download, verify & restart** action.
 
-At startup Dragon checks the configured channel, verifies the signed manifest, checks target and version constraints, downloads the verified executable to a sibling staging path, creates a fresh integrity-checked backup, then starts `dragon-updater` beside the installed executable and exits. Install `dragon-updater` beside Dragon as part of the installer/package. The independent updater preserves the prior executable, activates the staged one, launches it with `DRAGON_UPDATE_HEALTH_FILE`, and waits up to 60 seconds for an acknowledgement after Dragon constructs its core services and GUI app object. If startup fails or times out, it restores and relaunches the previous executable.
+## Signed release format
 
-The health acknowledgement is an early startup signal, not proof of long-term stability or full UI rendering. The rollback executable is intentionally retained after success. A later cleanup process should remove it only after a longer stable period. Update checks happen at startup only; no background polling is enabled yet. Failed update checks are logged and Dragon continues with the currently installed version.
+The manifest is an `UpdateManifest` containing the exact UTF-8 `signed_payload` and hex Ed25519 `signature_hex`. The payload is a `SignedRelease` JSON object. Its package URL must use HTTPS, its target must match the current OS/architecture, and the installed version must satisfy the minimum-supported-version constraint. The package must be the directly executable Dragon binary for that target (not an archive), and its SHA-256 digest must match the signed manifest.
+
+## Installation and recovery
+
+After the user approves installation, Dragon re-fetches and verifies the manifest, streams the package to a sibling staging file while hashing it, creates a fresh integrity-checked data/configuration backup, and launches `dragon-updater` beside the installed executable. Dragon then exits so the independent updater can wait for the process to stop, preserve the previous executable, and activate the staged binary.
+
+The updater launches the new Dragon executable with `DRAGON_UPDATE_HEALTH_FILE` and waits for an early startup acknowledgement. If the new process exits or does not acknowledge within the timeout, the updater restores and relaunches the previous executable. The health acknowledgement is an early startup signal, not proof of long-term stability or full UI rendering. The rollback executable is intentionally retained after success; a later cleanup process should remove it only after a longer stable period.
+
+Install `dragon-updater` (or `dragon-updater.exe` on Windows) beside Dragon as part of the initial bootstrap package. The publisher must also host the signed manifest and directly executable packages for each supported target. Until those release artifacts and trusted public key are configured, the Updates page will report that the update source is not configured.
 
 Never place the private signing key in Dragon's repository or client configuration. Only the public verification key belongs in `dragon.toml`.
