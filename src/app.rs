@@ -482,7 +482,7 @@ impl DragonApp {
             match AppPaths::discover() {
                 Ok(paths) => match find_resumable_runs(paths.data.join("models").join("runs")) {
                     Ok(runs) => {
-                        self.resume_runs_status = format!("Found {} verified resumable run(s).", runs.len());
+                        self.resume_runs_status = format!("Found {} verified saved run(s) and candidate(s).", runs.len());
                         self.resumable_runs = runs;
                     }
                     Err(error) => self.resume_runs_status = format!("Could not scan saved runs: {error}"),
