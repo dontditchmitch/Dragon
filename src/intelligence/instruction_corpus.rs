@@ -230,7 +230,7 @@ mod tests {
             &example("Private question", "Private answer")
         ).unwrap();
         private_example.contains_private_data = true;
-        let bytes = format!("{}\\n", serde_json::to_string(&private_example).unwrap());
+        let bytes = format!("{}\n", serde_json::to_string(&private_example).unwrap());
         let path = temp_file(&bytes);
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
         let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
