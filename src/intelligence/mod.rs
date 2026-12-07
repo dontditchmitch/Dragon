@@ -1,9 +1,14 @@
 //! Dragon's native, from-scratch language-model foundations.
-//! This module contains no pretrained weights or external model runtime.
+//!
+//! This module contains no pretrained weights or external model runtime. It
+//! provides a reproducible tokenizer, validated architecture configuration,
+//! CPU tensor primitives, Transformer blocks, a decoder forward/backward pass,
+//! and reusable training primitives.
 pub mod autograd;
 pub mod checkpoint;
 pub mod dataset;
 pub mod dataset_prepare;
+pub mod local_dataset;
 pub mod model;
 pub mod model_config;
 pub mod tensor;
@@ -11,17 +16,27 @@ pub mod training;
 pub mod training_runner;
 pub mod transformer;
 pub mod tokenizer;
-pub mod token_corpus;
 pub mod streaming_runner;
+pub mod token_corpus;
 
-pub use checkpoint::{load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata, RestoredTrainingState, TrainingProgress};
 pub use dataset_prepare::{prepare_approved_conversations, DatasetPreparationConfig, PreparationError, PreparedDataset};
 pub use dataset::{count_splits, read_approved_conversations, split_for_source, ConversationExample, ConversationTurn, DatasetError, DatasetManifest, DatasetSource, DatasetSplit};
+pub use local_dataset::{prepare_dataset, DatasetPrepareRequest, DatasetPrepareSummary};
+pub use checkpoint::{
+    load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata,
+    RestoredTrainingState, TrainingProgress,
+};
 pub use model::{DecoderModel, DecoderModelGradients, ModelError, TrainingStepResult, MAX_REFERENCE_MODEL_PARAMETERS};
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use tensor::{Tensor2D, TensorError};
-pub use training::{clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState, TokenBatch, TokenBatcher, TrainingConfig, TrainingError};
-pub use training_runner::{evaluate_corpus, run_training, run_training_resumable, TrainingMetrics, TrainingRunConfig, TrainingRunError, TrainingRunSummary};
+pub use training::{
+    clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState,
+    TokenBatch, TokenBatcher, TrainingConfig, TrainingError,
+};
+pub use training_runner::{
+    evaluate_corpus, run_training, run_training_resumable, TrainingMetrics, TrainingRunConfig,
+    TrainingRunError, TrainingRunSummary,
+};
 pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};
 pub use token_corpus::{write_token_corpus, TokenCorpus, TokenCorpusError};
