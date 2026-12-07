@@ -74,6 +74,31 @@ impl TokenCorpus {
     pub fn token_count(&self) -> u64 { self.token_count }
     pub fn path(&self) -> &Path { &self.path }
 
+    /// Read a bounded corpus into memory. Intended for the small held-out
+    /// validation/test splits; the training corpus remains disk-backed.
+    pub fn read_all(&self, maximum_tokens: u64) -> Result<Vec<u32>, TokenCorpusError> {
+        if self.token_count > maximum_tokens {
+            return Err(TokenCorpusError::InvalidFormat("corpus exceeds in-memory read limit"));
+        }
+        let count = usize::try_from(self.token_count)
+            .map_err(|_| TokenCorpusError::InvalidFormat("token count does not fit memory index"))?;
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(HEADER_BYTES))?;
+        let mut values = Vec::with_capacity(count);
+        let mut bytes = [0_u8; 64 * 1024];
+        let mut remaining = count;
+        while remaining > 0 {
+            let token_count = remaining.min(bytes.len() / 4);
+            let byte_count = token_count * 4;
+            file.read_exact(&mut bytes[..byte_count])?;
+            values.extend(bytes[..byte_count].chunks_exact(4).map(|chunk| {
+                u32::from_le_bytes(chunk.try_into().expect("four-byte token"))
+            }));
+            remaining -= token_count;
+        }
+        Ok(values)
+    }
+
     /// Return the deterministic batch at a zero-based index in one corpus pass.
     /// Only batch_size * sequence_length + 1 tokens are read.
     pub fn batch_at(
