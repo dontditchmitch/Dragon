@@ -6,7 +6,7 @@
 
 use super::{
     model::{DecoderModel, ModelError},
-    training::{cross_entropy_with_gradients, TokenBatcher, TrainingError},
+    training::{TokenBatcher, TrainingError},
 };
 use std::{fmt, time::Instant};
 
