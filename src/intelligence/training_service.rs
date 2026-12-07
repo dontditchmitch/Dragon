@@ -192,6 +192,7 @@ fn run_job(
         max_validation_batches: 0,
     };
     let pause_state = Arc::clone(&control);
+    let pause_events = events.clone();
     let training_summary = run_training_from_token_corpus(
         &mut model,
         &mut optimizer,
@@ -200,13 +201,23 @@ fn run_job(
         &mut progress,
         100,
         move || {
+            let mut announced_pause = false;
             loop {
                 match pause_state.load(Ordering::Acquire) {
                     CONTROL_STOP => return true,
                     CONTROL_PAUSED => {
+                        if !announced_pause {
+                            let _ = pause_events.send(TrainingEvent::Paused);
+                            announced_pause = true;
+                        }
                         thread::sleep(Duration::from_millis(100));
                     }
-                    _ => return false,
+                    _ => {
+                        if announced_pause {
+                            let _ = pause_events.send(TrainingEvent::Resumed);
+                        }
+                        return false;
+                    }
                 }
             }
         },
