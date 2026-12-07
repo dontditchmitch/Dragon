@@ -638,6 +638,17 @@ mod tests {
     }
 
     #[test]
+    fn final_position_logits_match_last_row_of_full_forward() {
+        let model = DecoderModel::new(small_config(), 17).unwrap();
+        let full = model.forward(&[8, 9, 10, 11], 0).unwrap();
+        let final_logits = model.forward_last(&[8, 9, 10, 11], 0).unwrap();
+        assert_eq!(final_logits.len(), full.cols());
+        for (column, value) in final_logits.iter().enumerate() {
+            assert!((*value - full.get(3, column).unwrap()).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn initialization_and_forward_pass_are_deterministic() {
         let first = DecoderModel::new(small_config(), 42).unwrap();
         let second = DecoderModel::new(small_config(), 42).unwrap();
