@@ -115,7 +115,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_TAG: ${{ inputs.release_tag_name }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
       RELEASE_CHANNEL: ${{ inputs.channel }}
       MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
       PUBLIC_RELEASE_REPOSITORY: ${{ vars.DRAGON_RELEASE_REPOSITORY }}
@@ -123,7 +123,7 @@ jobs:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ inputs.release_tag }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -143,7 +143,7 @@ jobs:
         run: |
           test -n "$PUBLIC_RELEASE_REPOSITORY" || { echo "::error::Set repository variable DRAGON_RELEASE_REPOSITORY to a PUBLIC owner/name release repository."; exit 1; }
           test -n "$GH_TOKEN" || { echo "::error::Set repository secret DRAGON_RELEASES_TOKEN with contents-write access to the public release repository."; exit 1; }
-          test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Set DRAGON_MINIMUM_SUPPORTED_VERSION (or provide the workflow-dispatch input)."; exit 1; }
+          test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Supply the minimum_supported_version workflow input."; exit 1; }
           visibility=$(gh api "repos/$PUBLIC_RELEASE_REPOSITORY" --jq .visibility)
           test "$visibility" = "public" || { echo "::error::Release repository must be public because Dragon clients do not send GitHub credentials."; exit 1; }
 
