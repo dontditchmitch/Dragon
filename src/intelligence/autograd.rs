@@ -268,8 +268,7 @@ pub fn causal_self_attention_backward(
 mod tests {
     use super::*;
 
-    fn scalar_sum(x: &Tensor2D) -> f32 { x.as_slice().iter().sum() }
-    fn finite_difference<F>(values: &[f32], index: usize, f: F) -> f32
+        fn finite_difference<F>(values: &[f32], index: usize, f: F) -> f32
     where F: Fn(&[f32]) -> f32 {
         let epsilon = 1e-3;
         let mut plus = values.to_vec();
@@ -357,7 +356,7 @@ mod tests {
             let y = causal_self_attention(&query, &k, &v, 1, 1).unwrap();
             y.as_slice().iter().zip(upstream.as_slice()).map(|(a,b)|a*b).sum()
         });
-        assert!((numeric - dq.as_slice()[0]).abs() < 6e-4);
+        assert!((numeric - dq.as_slice()[2]).abs() < 6e-4);
     }
 
     #[test]
