@@ -447,14 +447,18 @@ impl DragonApp {
         ui.group(|ui| {
             ui.heading("Saved training runs");
             ui.label("Runs are stored locally with their tokenizer, dataset manifest, token corpora, and integrity-checked model/optimizer checkpoint.");
-            if ui.button("Scan for resumable runs").clicked() { refresh_runs = true; }
+            if ui.add_enabled(self.training_job.is_none(), egui::Button::new("Scan for resumable runs")).clicked() { refresh_runs = true; }
             ui.label(&self.resume_runs_status);
             if self.resumable_runs.is_empty() {
                 ui.label("No verified interrupted runs found. A run becomes resumable after its first checkpoint is saved.");
             } else {
                 for run in self.resumable_runs.iter().take(8) {
                     let label = format!("Resume {} — step {}/{} ({})", run.run_dir.file_name().and_then(|v| v.to_str()).unwrap_or("saved run"), run.completed_steps, run.max_steps, run.status);
-                    if ui.button(label).clicked() { resume_target = Some(run.run_dir.clone()); }
+                    if self.training_job.is_some() {
+                        ui.label(label);
+                    } else if ui.button(label).clicked() {
+                        resume_target = Some(run.run_dir.clone());
+                    }
                 }
             }
         });
