@@ -294,6 +294,10 @@ fn train_and_evaluate(
         (model, optimizer, progress)
     };
 
+    if !checkpoint_path.exists() && !checkpoint_path.with_file_name("model.ckpt.bak").exists() {
+        super::save_checkpoint(&checkpoint_path, &model, &optimizer, progress.clone(), metadata.clone())
+            .map_err(|error| format!("could not write initial recovery checkpoint: {error}"))?;
+    }
     let remaining_steps = run_manifest.max_steps.saturating_sub(progress.optimizer_step);
     if remaining_steps > 0 {
         let run_config = TrainingRunConfig {
@@ -484,7 +488,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
-fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>) -> Result<Option<PathBuf>, String> {
+pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>) -> Result<Option<PathBuf>, String> {
     let run_dir = run_dir.as_ref();
     let active_dir = active_dir.as_ref();
     if read_run_manifest(run_dir)?.status != "evaluated" {
