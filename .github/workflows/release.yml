@@ -1,0 +1,184 @@
+name: Dragon Signed Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing source tag to package (must match Cargo.toml)
+        required: true
+        type: string
+      channel:
+        description: Update channel published by this release
+        required: true
+        type: choice
+        options:
+          - stable
+          - beta
+          - development
+      minimum_supported_version:
+        description: Oldest Dragon version allowed to update directly to this release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: ubuntu-latest
+            target: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate release tag
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          python -c "import os,tomllib; v=tomllib.load(open('Cargo.toml','rb'))['package']['version']; t=os.environ['RELEASE_TAG']; assert t == 'v'+v, f'tag {t!r} does not match Cargo.toml version v{v}'; open(os.environ['GITHUB_OUTPUT'],'a').write('version='+v+'\\n')"
+
+      - name: Build Dragon and independent updater
+        run: cargo build --locked --release --bin dragon --bin dragon-updater
+
+      - name: Package Windows executables
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $bundle = "dist/bootstrap/Dragon-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force $bundle | Out-Null
+          Copy-Item target/release/dragon.exe "dist/dragon-$env:VERSION-windows-x86_64.exe"
+          Copy-Item target/release/dragon-updater.exe "dist/dragon-updater-windows-x86_64.exe"
+          Copy-Item target/release/dragon.exe, target/release/dragon-updater.exe, README.md, docs/UPDATER-BOOTSTRAP.md, Launch-Dragon.cmd $bundle
+          Compress-Archive -Path "$bundle/*" -DestinationPath "dist/dragon-$env:VERSION-windows-x86_64-bootstrap.zip"
+          Remove-Item -Recurse -Force dist/bootstrap
+
+      - name: Package Linux executables
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist/bootstrap/Dragon-"$VERSION"-linux-x86_64
+          cp target/release/dragon dist/dragon-"$VERSION"-linux-x86_64
+          cp target/release/dragon-updater dist/dragon-updater-linux-x86_64
+          cp target/release/dragon target/release/dragon-updater README.md docs/UPDATER-BOOTSTRAP.md dist/bootstrap/Dragon-"$VERSION"-linux-x86_64/
+          chmod +x dist/dragon-"$VERSION"-linux-x86_64 dist/dragon-updater-linux-x86_64
+          tar -czf dist/dragon-"$VERSION"-linux-x86_64-bootstrap.tar.gz -C dist/bootstrap/Dragon-"$VERSION"-linux-x86_64 .
+          rm -rf dist/bootstrap
+
+      - name: Upload platform release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign manifests and publish public release assets
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+      RELEASE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'stable' }}
+      MINIMUM_SUPPORTED_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.minimum_supported_version || vars.DRAGON_MINIMUM_SUPPORTED_VERSION }}
+      PUBLIC_RELEASE_REPOSITORY: ${{ vars.DRAGON_RELEASE_REPOSITORY }}
+      DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
+      DRAGON_RELEASES_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install release tooling
+        run: python -m pip install -r scripts/requirements-release.txt
+
+      - name: Test manifest signing tooling
+        run: python -m unittest scripts.test_update_release
+
+      - name: Require release hosting and signing configuration
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
+        run: |
+          test -n "$PUBLIC_RELEASE_REPOSITORY" || { echo "::error::Set repository variable DRAGON_RELEASE_REPOSITORY to a PUBLIC owner/name release repository."; exit 1; }
+          test -n "$DRAGON_RELEASES_TOKEN" || { echo "::error::Set repository secret DRAGON_RELEASES_TOKEN with contents-write access to the public release repository."; exit 1; }
+          test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Set repository secret DRAGON_UPDATE_SIGNING_KEY_HEX to the 32-byte Ed25519 private seed."; exit 1; }
+          test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Set DRAGON_MINIMUM_SUPPORTED_VERSION (or provide the workflow-dispatch input)."; exit 1; }
+          visibility=$(gh api "repos/$PUBLIC_RELEASE_REPOSITORY" --jq .visibility)
+          test "$visibility" = "public" || { echo "::error::Release repository must be public because Dragon clients do not send GitHub credentials."; exit 1; }
+
+      - name: Download platform binaries and bootstrap packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create signed per-platform manifests
+        shell: bash
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          python scripts/create_update_manifests.py \\
+            --version "$VERSION" \\
+            --channel "$RELEASE_CHANNEL" \\
+            --minimum-supported-version "$MINIMUM_SUPPORTED_VERSION" \\
+            --tag "$RELEASE_TAG" \\
+            --repository "$PUBLIC_RELEASE_REPOSITORY" \\
+            --dist dist
+
+      - name: Publish release assets to the public release repository
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.PUBLIC_RELEASE_REPOSITORY }}
+          token: ${{ secrets.DRAGON_RELEASES_TOKEN }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: main
+          name: Dragon ${{ env.RELEASE_TAG }}
+          prerelease: ${{ env.RELEASE_CHANNEL != 'stable' }}
+          generate_release_notes: true
+          files: dist/*
+
+      - name: Write release configuration summary
+        shell: bash
+        run: |
+          {
+            echo "## Dragon signed release published"
+            echo ""
+            echo "- Public release repository: $PUBLIC_RELEASE_REPOSITORY"
+            echo "- Tag: $RELEASE_TAG"
+            echo "- Channel: $RELEASE_CHANNEL"
+            echo "- Windows manifest: https://github.com/$PUBLIC_RELEASE_REPOSITORY/releases/download/$RELEASE_TAG/manifest-windows-x86_64.json"
+            echo "- Linux manifest: https://github.com/$PUBLIC_RELEASE_REPOSITORY/releases/download/$RELEASE_TAG/manifest-linux-x86_64.json"
+            echo "- Public verification key: UPDATE-PUBLIC-KEY.txt release asset"
+            echo ""
+            echo "The private signing seed was not published."
+          } >> "$GITHUB_STEP_SUMMARY"
