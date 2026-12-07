@@ -4,7 +4,7 @@
 - Add a Stop button and cooperative cancellation (`CancelToken` on `GenerationRequest`). A request cancelled while queued never reaches the model; a cancelled result is discarded; the question stays in the history and no reply is saved. A backend that ignores the token still works, but the assistant stays busy until that generation ends.
 - Fix: a model that returns a blank reply no longer adds an empty message to the history; the user sees "The model returned an empty reply."
 - Bound the in-memory conversation view to the same 200-message window that is reloaded at startup, so long sessions do not grow the per-frame drawing cost and per-send clone without limit. The database keeps the full history.
-- Add tests for conversation storage (ordering, limits, latest conversation, role and foreign-key enforcement, rollback delete) and for cancellation, blank replies and history bounds.
+- Add tests for conversation storage (ordering, limits, latest conversation, role and foreign-key enforcement, rejected-send rollback) and for in-flight/actually-queued cancellation, blank replies and history bounds.
 - Add native LLM training primitives: stable next-token cross-entropy and logits gradients, sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with serializable optimizer state.
 - Verify the cross-entropy logits derivative against finite differences.
 - Document that full Transformer backpropagation, end-to-end training, model checkpoints, and production inference remain pending.
