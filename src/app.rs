@@ -424,6 +424,7 @@ impl DragonApp {
         let mut promote = false;
         let mut refresh_runs = false;
         let mut resume_target: Option<std::path::PathBuf> = None;
+        let mut restore_candidate_target: Option<(std::path::PathBuf, f32, f32)> = None;
         ui.horizontal_wrapped(|ui| {
             if self.training_job.is_none() {
                 start_training = ui.add_enabled(
@@ -445,19 +446,33 @@ impl DragonApp {
 
         ui.add_space(8.0);
         ui.group(|ui| {
-            ui.heading("Saved training runs");
+            ui.heading("Saved runs and evaluated candidates");
             ui.label("Runs are stored locally with their tokenizer, dataset manifest, token corpora, and integrity-checked model/optimizer checkpoint.");
-            if ui.add_enabled(self.training_job.is_none(), egui::Button::new("Scan for resumable runs")).clicked() { refresh_runs = true; }
+            if ui.add_enabled(self.training_job.is_none(), egui::Button::new("Scan saved runs")).clicked() { refresh_runs = true; }
             ui.label(&self.resume_runs_status);
             if self.resumable_runs.is_empty() {
-                ui.label("No verified interrupted runs found. A run becomes resumable after its first checkpoint is saved.");
+                ui.label("No verified saved runs found. Interrupted runs appear after their first checkpoint; evaluated candidates remain available until promoted.");
             } else {
                 for run in self.resumable_runs.iter().take(8) {
-                    let label = format!("Resume {} — step {}/{} ({})", run.run_dir.file_name().and_then(|v| v.to_str()).unwrap_or("saved run"), run.completed_steps, run.max_steps, run.status);
-                    if self.training_job.is_some() {
-                        ui.label(label);
-                    } else if ui.button(label).clicked() {
-                        resume_target = Some(run.run_dir.clone());
+                    let name = run.run_dir.file_name().and_then(|v| v.to_str()).unwrap_or("saved run");
+                    if run.status == "evaluated" {
+                        if let (Some(validation), Some(test)) = (run.validation_loss, run.test_loss) {
+                            let label = format!("Restore candidate {name} — validation {validation:.4}, test {test:.4}");
+                            if self.training_job.is_some() {
+                                ui.label(label);
+                            } else if ui.button(label).clicked() {
+                                restore_candidate_target = Some((run.run_dir.clone(), validation, test));
+                            }
+                        } else {
+                            ui.label(format!("{name} — evaluated candidate is missing persisted metrics"));
+                        }
+                    } else {
+                        let label = format!("Resume {name} — step {}/{} ({})", run.completed_steps, run.max_steps, run.status);
+                        if self.training_job.is_some() {
+                            ui.label(label);
+                        } else if ui.button(label).clicked() {
+                            resume_target = Some(run.run_dir.clone());
+                        }
                     }
                 }
             }
@@ -474,6 +489,13 @@ impl DragonApp {
                 },
                 Err(error) => self.resume_runs_status = format!("Could not resolve Dragon data directory: {error}"),
             }
+        }
+
+        if let Some((run_dir, validation_loss, test_loss)) = restore_candidate_target {
+            self.training_candidate = Some(run_dir.clone());
+            self.training_validation_loss = Some(validation_loss);
+            self.training_test_loss = Some(test_loss);
+            self.training_status = format!("Restored evaluated candidate {}. Review its held-out losses and promote only if appropriate.", run_dir.display());
         }
 
         if let Some(run_dir) = resume_target {
