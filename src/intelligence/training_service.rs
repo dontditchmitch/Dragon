@@ -483,8 +483,18 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
 }
 
 fn read_run_manifest(run_dir: &Path) -> Result<TrainingRunManifest, String> {
-    let bytes = read_limited(&run_dir.join("run.json"), 64 * 1024)?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("invalid run manifest: {e}"))
+    let primary = run_dir.join("run.json");
+    match read_limited(&primary, 64 * 1024)
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| format!("invalid run manifest: {e}")))
+    {
+        Ok(manifest) => Ok(manifest),
+        Err(primary_error) => {
+            let backup = run_dir.join("run.json.bak");
+            read_limited(&backup, 64 * 1024)
+                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| format!("invalid backup run manifest: {e}")))
+                .map_err(|backup_error| format!("primary run manifest failed ({primary_error}); backup failed ({backup_error})"))
+        }
+    }
 }
 
 fn write_run_manifest(run_dir: &Path, manifest: &TrainingRunManifest) -> Result<(), String> {
