@@ -338,9 +338,6 @@ pub fn load_checkpoint(
         return Err("checkpoint integrity check failed".into());
     }
 
-    if saved.progress.optimizer_step > saved.optimizer_config.total_steps {
-        return Err("checkpoint optimizer step exceeds configured training steps".into());
-    }
     if !parameters.iter().all(|value| value.is_finite()) {
         return Err("checkpoint contains non-finite model weights".into());
     }
