@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from scripts.create_update_manifests import (
@@ -39,7 +40,7 @@ class ReleaseManifestTests(unittest.TestCase):
 
     def test_signature_rejects_payload_tampering(self) -> None:
         manifest = signed_manifest({"version": "0.2.9"}, self.private_key)
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidSignature):
             self.public_key.verify(
                 bytes.fromhex(manifest["signature_hex"]),
                 (manifest["signed_payload"] + " ").encode("utf-8"),
@@ -68,6 +69,7 @@ class ReleaseManifestTests(unittest.TestCase):
     def test_version_comparison_is_numeric(self) -> None:
         self.assertGreater(parse_version("0.2.10"), parse_version("0.2.9"))
         self.assertLessEqual(parse_version("0.2.8"), parse_version("0.2.9"))
+        self.assertEqual(parse_version("0.2.8"), parse_version("0.2.8.0"))
 
 
 if __name__ == "__main__":
