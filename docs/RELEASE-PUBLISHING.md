@@ -13,7 +13,6 @@ In the private source repository's **Settings → Secrets and variables → Acti
 ### Repository variables
 
 - `DRAGON_RELEASE_REPOSITORY`: public repository in `owner/name` form, e.g. `dontditchmitch/Dragon-Releases`.
-- `DRAGON_MINIMUM_SUPPORTED_VERSION`: the oldest installed Dragon version that can update directly to the next published release, e.g. `0.2.8`. Set this deliberately for each release. The workflow-dispatch input can override it for a manually published release.
 
 The workflow checks that the target release repository is public. This is required because Dragon clients do not send GitHub credentials when fetching manifests or executable assets.
 
@@ -48,9 +47,7 @@ The release workflow rejects a tag unless it exactly matches the package version
 
 ## 4. Run the signed release workflow
 
-Pushing a `v*` tag starts the workflow with the `stable` channel and the configured `DRAGON_MINIMUM_SUPPORTED_VERSION`.
-
-For a manually controlled channel, open **Actions → Dragon Signed Release → Run workflow**, choose an existing source tag, and select `stable`, `beta`, or `development`. Supply the minimum supported version. The selected source tag must exist in the private source repository and match `Cargo.toml`.
+Open **Actions → Dragon Signed Release → Run workflow** after pushing an existing source tag. Choose the tag, select `stable`, `beta`, or `development`, and supply the minimum supported version. Publication is deliberately manual; creating or pushing a source tag does not publish a release. The selected source tag must exist in the private source repository and match `Cargo.toml`.
 
 The workflow:
 
@@ -60,7 +57,7 @@ The workflow:
 4. Signs a separate platform-specific manifest with the Ed25519 seed stored in the Actions secret.
 5. Publishes the binaries, updater executables, bootstrap archives, manifests, and public verification key to the configured public release repository.
 
-If the public repository, token, signing key, or minimum-version policy is not configured, publication fails safely rather than creating unsigned releases.
+If the public repository, token, or signing key is not configured, publication fails safely rather than creating unsigned releases. The workflow also rejects an invalid minimum-version value.
 
 ## 5. Configure each Dragon installation
 
