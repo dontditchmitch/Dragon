@@ -87,11 +87,13 @@ impl TokenCorpus {
         }
         let stride = batch_size.checked_mul(sequence_length)
             .ok_or(TokenCorpusError::InvalidBatch("batch dimensions overflow"))?;
-        let pass_batches = (self.token_count.saturating_sub(1)) / stride as u64;
+        let stride_u64 = u64::try_from(stride)
+            .map_err(|_| TokenCorpusError::InvalidBatch("batch dimensions exceed file offsets"))?;
+        let pass_batches = self.token_count.saturating_sub(1) / stride_u64;
         if batch_index >= pass_batches {
             return Err(TokenCorpusError::InvalidBatch("batch index outside corpus pass"));
         }
-        let start = batch_index.checked_mul(stride as u64)
+        let start = batch_index.checked_mul(stride_u64)
             .ok_or(TokenCorpusError::InvalidBatch("batch offset overflow"))?;
         let read_count = stride.checked_add(1)
             .ok_or(TokenCorpusError::InvalidBatch("read size overflow"))?;
@@ -194,7 +196,7 @@ mod tests {
         let path = temp_path("bounds");
         write_token_corpus(&path, 0_u32..5).unwrap();
         let corpus = TokenCorpus::open(&path).unwrap();
-        assert!(corpus.batch_at(1, 1, 2).is_err());
+        assert!(corpus.batch_at(2, 1, 2).is_err());
         std::fs::remove_file(path).unwrap();
     }
 }
