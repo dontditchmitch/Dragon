@@ -8,6 +8,7 @@ use crate::memory::Database;
 use anyhow::{bail, Context, Result};
 use std::{
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
         Arc,
     },
@@ -68,10 +69,35 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+/// Cooperative cancellation flag shared between the UI and a model backend.
+///
+/// A backend should check [`CancelToken::is_cancelled`] between tokens and return
+/// early. A backend that never checks still works: its result is discarded and
+/// the assistant becomes free again once that generation finishes.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GenerationRequest {
     pub messages: Vec<ChatMessage>,
     pub max_tokens: usize,
+    pub cancel: CancelToken,
+}
+
+impl GenerationRequest {
+    pub fn new(messages: Vec<ChatMessage>, max_tokens: usize) -> Self {
+        Self { messages, max_tokens, cancel: CancelToken::default() }
+    }
 }
 
 /// A text-generation backend. Implementations must be safe to call from the
@@ -124,6 +150,8 @@ struct Job {
 pub enum Event {
     Finished { id: u64, text: String },
     Failed { id: u64, error: String },
+    /// The request was cancelled; any text the backend produced is discarded.
+    Cancelled { id: u64 },
 }
 
 /// One inference worker fed through a bounded queue. The current desktop app
@@ -146,18 +174,30 @@ impl Engine {
             .spawn(move || {
                 for job in job_receiver {
                     let Job { id, request } = job;
+                    // A request cancelled while it waited in the queue never
+                    // reaches the model at all.
+                    if request.cancel.is_cancelled() {
+                        if event_sender.send(Event::Cancelled { id }).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     // A crashing backend must fail the request, not silently kill
                     // the worker and leave the UI waiting forever.
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         model.generate(&request)
                     }));
-                    let event = match outcome {
-                        Ok(Ok(text)) => Event::Finished { id, text },
-                        Ok(Err(error)) => Event::Failed { id, error: format!("{error:#}") },
-                        Err(_) => Event::Failed {
-                            id,
-                            error: "the model backend crashed while answering".into(),
-                        },
+                    let event = if request.cancel.is_cancelled() {
+                        Event::Cancelled { id }
+                    } else {
+                        match outcome {
+                            Ok(Ok(text)) => Event::Finished { id, text },
+                            Ok(Err(error)) => Event::Failed { id, error: format!("{error:#}") },
+                            Err(_) => Event::Failed {
+                                id,
+                                error: "the model backend crashed while answering".into(),
+                            },
+                        }
                     };
                     if event_sender.send(event).is_err() {
                         break;
@@ -202,6 +242,8 @@ pub struct Assistant {
     pub input: String,
     pub notice: Option<String>,
     pending: Option<u64>,
+    /// Cancellation flag of the request currently in flight, if any.
+    current_cancel: Option<CancelToken>,
 }
 
 impl Assistant {
@@ -226,6 +268,7 @@ impl Assistant {
             input: String::new(),
             notice: None,
             pending: None,
+            current_cancel: None,
         })
     }
 
@@ -235,6 +278,30 @@ impl Assistant {
 
     pub fn is_busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// True after Stop was pressed, until the worker has actually let go.
+    pub fn is_cancelling(&self) -> bool {
+        self.current_cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
+
+    /// Ask the in-flight request to stop. The assistant stays busy until the
+    /// worker confirms, so a new request can never pile up behind a generation
+    /// that is still running.
+    pub fn cancel(&self) {
+        if let Some(token) = &self.current_cancel {
+            token.cancel();
+        }
+    }
+
+    /// Keep the in-memory view to the same window that is reloaded at startup, so
+    /// a long session does not grow without bound (every frame draws and every
+    /// send clones this list). The database keeps the full history.
+    fn trim_history(&mut self) {
+        if self.messages.len() > HISTORY_LIMIT {
+            let excess = self.messages.len() - HISTORY_LIMIT;
+            self.messages.drain(..excess);
+        }
     }
 
     /// Store the user's message and queue a reply.
@@ -255,14 +322,14 @@ impl Assistant {
         let message_id = database.add_message(self.conversation, self.origin, ChatRole::User.as_str(), text)?;
         let mut proposed = self.messages.clone();
         proposed.push(ChatMessage { role: ChatRole::User, content: text.to_string() });
-        let request = GenerationRequest {
-            messages: fit_to_budget(&proposed, CONTEXT_BUDGET_CHARS),
-            max_tokens: MAX_REPLY_TOKENS,
-        };
+        let request = GenerationRequest::new(fit_to_budget(&proposed, CONTEXT_BUDGET_CHARS), MAX_REPLY_TOKENS);
+        let cancel = request.cancel.clone();
         match self.engine.submit(request) {
             Ok(id) => {
                 self.pending = Some(id);
+                self.current_cancel = Some(cancel);
                 self.messages = proposed;
+                self.trim_history();
                 self.notice = None;
                 Ok(())
             }
@@ -279,19 +346,32 @@ impl Assistant {
             match event {
                 Event::Finished { id, text } if Some(id) == self.pending => {
                     self.pending = None;
-                    if let Err(error) = database.add_message(
-                        self.conversation,
-                        self.origin,
-                        ChatRole::Assistant.as_str(),
-                        &text,
-                    ) {
-                        self.notice = Some(format!("could not save the reply: {error:#}"));
+                    self.current_cancel = None;
+                    if text.trim().is_empty() {
+                        // An empty bubble helps nobody and would be saved forever.
+                        self.notice = Some("The model returned an empty reply.".into());
+                    } else {
+                        if let Err(error) = database.add_message(
+                            self.conversation,
+                            self.origin,
+                            ChatRole::Assistant.as_str(),
+                            &text,
+                        ) {
+                            self.notice = Some(format!("could not save the reply: {error:#}"));
+                        }
+                        self.messages.push(ChatMessage { role: ChatRole::Assistant, content: text });
+                        self.trim_history();
                     }
-                    self.messages.push(ChatMessage { role: ChatRole::Assistant, content: text });
                 }
                 Event::Failed { id, error } if Some(id) == self.pending => {
                     self.pending = None;
+                    self.current_cancel = None;
                     self.notice = Some(error);
+                }
+                Event::Cancelled { id } if Some(id) == self.pending => {
+                    self.pending = None;
+                    self.current_cancel = None;
+                    self.notice = Some("Stopped.".into());
                 }
                 _ => {}
             }
@@ -302,7 +382,50 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::{sync::atomic::AtomicUsize, time::Duration};
+
+    /// Keeps "generating" until it is cancelled, like a long real generation.
+    struct WaitForCancelModel;
+
+    impl LanguageModel for WaitForCancelModel {
+        fn name(&self) -> &str {
+            "waits"
+        }
+        fn generate(&self, request: &GenerationRequest) -> Result<String> {
+            for _ in 0..600 {
+                if request.cancel.is_cancelled() {
+                    return Ok("partial text that must be discarded".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok("gave up waiting".into())
+        }
+    }
+
+    struct CountingModel {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl LanguageModel for CountingModel {
+        fn name(&self) -> &str {
+            "counting"
+        }
+        fn generate(&self, _request: &GenerationRequest) -> Result<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok("x".into())
+        }
+    }
+
+    struct BlankModel;
+
+    impl LanguageModel for BlankModel {
+        fn name(&self) -> &str {
+            "blank"
+        }
+        fn generate(&self, _request: &GenerationRequest) -> Result<String> {
+            Ok("  \n ".into())
+        }
+    }
 
     struct EchoModel;
 
@@ -384,7 +507,7 @@ mod tests {
     fn engine_returns_a_reply() {
         let mut engine = Engine::start(Arc::new(EchoModel)).unwrap();
         let id = engine
-            .submit(GenerationRequest { messages: vec![message(ChatRole::User, "hello")], max_tokens: 8 })
+            .submit(GenerationRequest::new(vec![message(ChatRole::User, "hello")], 8))
             .unwrap();
         match wait_for_events(&engine).pop() {
             Some(Event::Finished { id: got, text }) => {
@@ -398,7 +521,7 @@ mod tests {
     #[test]
     fn engine_survives_a_panicking_backend() {
         let mut engine = Engine::start(Arc::new(PanickingModel)).unwrap();
-        let request = GenerationRequest { messages: vec![message(ChatRole::User, "x")], max_tokens: 8 };
+        let request = GenerationRequest::new(vec![message(ChatRole::User, "x")], 8);
         engine.submit(request.clone()).unwrap();
         assert!(matches!(wait_for_events(&engine).pop(), Some(Event::Failed { .. })));
         // The worker must still be alive for the next request.
@@ -441,5 +564,165 @@ mod tests {
         assistant.send(&database, "   ").unwrap();
         assert!(assistant.messages.is_empty());
         assert!(!assistant.is_busy());
+    }
+
+    #[test]
+    fn cancel_stops_an_in_flight_request_and_discards_its_text() {
+        let mut engine = Engine::start(Arc::new(WaitForCancelModel)).unwrap();
+        let request = GenerationRequest::new(vec![message(ChatRole::User, "go")], 8);
+        let cancel = request.cancel.clone();
+        let id = engine.submit(request).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        cancel.cancel();
+        match wait_for_events(&engine).pop() {
+            Some(Event::Cancelled { id: got }) => assert_eq!(got, id),
+            other => panic!("expected a cancelled event, got {other:?}"),
+        }
+    }
+
+    struct GatedModel {
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl LanguageModel for GatedModel {
+        fn name(&self) -> &str {
+            "gated"
+        }
+
+        fn generate(&self, _request: &GenerationRequest) -> Result<String> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                self.started.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            Ok("released".into())
+        }
+    }
+
+    #[test]
+    fn a_request_cancelled_while_actually_queued_never_reaches_the_model() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let model = GatedModel {
+            started: started_tx,
+            release: std::sync::Mutex::new(release_rx),
+            calls: calls.clone(),
+        };
+        let mut engine = Engine::start(Arc::new(model)).unwrap();
+
+        let first_id = engine
+            .submit(GenerationRequest::new(vec![message(ChatRole::User, "first")], 8))
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let queued = GenerationRequest::new(vec![message(ChatRole::User, "queued")], 8);
+        let cancel = queued.cancel.clone();
+        let queued_id = engine.submit(queued).unwrap();
+        cancel.cancel();
+        release_tx.send(()).unwrap();
+
+        let mut events = Vec::new();
+        for _ in 0..300 {
+            events.extend(engine.poll());
+            if events.len() >= 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Finished { id, .. } if *id == first_id
+        )));
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Cancelled { id } if *id == queued_id
+        )));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn rejected_send_rolls_back_its_persisted_user_message() {
+        let database = crate::memory::open_temp_database();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let model = GatedModel {
+            started: started_tx,
+            release: std::sync::Mutex::new(release_rx),
+            calls,
+        };
+        let mut assistant =
+            Assistant::new(&database, Uuid::new_v4(), Arc::new(model)).unwrap();
+
+        assistant.engine.submit(GenerationRequest::new(
+            vec![message(ChatRole::User, "active")],
+            8,
+        )).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // The first request is running, so fill every waiting slot behind it.
+        for index in 0..JOB_QUEUE_DEPTH {
+            assistant.engine.submit(GenerationRequest::new(
+                vec![message(ChatRole::User, &format!("queued {index}"))],
+                8,
+            )).unwrap();
+        }
+
+        let error = assistant.send(&database, "this must be rolled back").unwrap_err();
+        assert!(format!("{error:#}").contains("busy"));
+        assert!(assistant.messages.is_empty());
+        assert!(database.load_messages(assistant.conversation, 10).unwrap().is_empty());
+
+        // Always release the worker so this test cannot leave it blocked.
+        release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn stopping_keeps_the_question_and_saves_no_reply() {
+        let database = crate::memory::open_temp_database();
+        let mut assistant = Assistant::new(&database, Uuid::new_v4(), Arc::new(WaitForCancelModel)).unwrap();
+        assistant.send(&database, "a long question").unwrap();
+        assert!(assistant.is_busy());
+        assert!(!assistant.is_cancelling());
+        assistant.cancel();
+        assert!(assistant.is_cancelling());
+        // Still busy until the worker lets go, so requests cannot pile up.
+        wait_until_idle(&mut assistant, &database);
+        assert!(!assistant.is_busy());
+        assert!(!assistant.is_cancelling());
+        assert_eq!(assistant.notice.as_deref(), Some("Stopped."));
+        assert_eq!(assistant.messages, vec![message(ChatRole::User, "a long question")]);
+        assert_eq!(database.load_messages(assistant.conversation, 10).unwrap().len(), 1);
+        // The assistant is usable again afterwards.
+        assistant.send(&database, "next question").unwrap();
+        assert!(assistant.is_busy());
+        assistant.cancel();
+        wait_until_idle(&mut assistant, &database);
+    }
+
+    #[test]
+    fn blank_reply_is_reported_and_not_saved() {
+        let database = crate::memory::open_temp_database();
+        let mut assistant = Assistant::new(&database, Uuid::new_v4(), Arc::new(BlankModel)).unwrap();
+        assistant.send(&database, "hello?").unwrap();
+        wait_until_idle(&mut assistant, &database);
+        assert!(!assistant.is_busy());
+        assert!(assistant.notice.as_deref().unwrap_or("").contains("empty reply"));
+        assert_eq!(assistant.messages.len(), 1);
+        assert_eq!(database.load_messages(assistant.conversation, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn in_memory_history_is_bounded_to_the_reload_window() {
+        let database = crate::memory::open_temp_database();
+        let mut assistant = Assistant::new(&database, Uuid::new_v4(), Arc::new(EchoModel)).unwrap();
+        for index in 0..(HISTORY_LIMIT + 5) {
+            assistant.messages.push(message(ChatRole::User, &format!("m{index}")));
+        }
+        assistant.trim_history();
+        assert_eq!(assistant.messages.len(), HISTORY_LIMIT);
+        assert_eq!(assistant.messages[0].content, "m5");
+        assert_eq!(assistant.messages.last().unwrap().content, format!("m{}", HISTORY_LIMIT + 4));
     }
 }
