@@ -98,7 +98,7 @@ pub fn rms_norm_scaled_backward(
 }
 
 /// Backpropagate the feature-wise rotary embedding. Rotation is orthogonal,
-/// so the same position-dependent rotation is applied to the incoming gradient.
+/// so its transpose (inverse) position-dependent rotation is applied to the incoming gradient.
 pub fn rope_backward(
     output_gradient: &Tensor2D,
     num_heads: usize,
