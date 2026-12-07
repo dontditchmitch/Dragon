@@ -32,13 +32,8 @@ fn main() -> anyhow::Result<()> {
         Ok(None)=>tracing::debug!("automatic backup not due"),
         Err(error)=>{let message=format!("{error:#}");let _=database.record_diagnostic("error","backup","Automatic backup failed",Some(&message));tracing::error!(error=%message,"automatic backup failed");}
     }
-    if settings.auto_update_enabled {
-        match update_flow::stage_and_handoff(&paths,&settings,&database,&backups) {
-            Ok(true)=>{tracing::info!("update handoff started; exiting for replacement");return Ok(());}
-            Ok(false)=>{},
-            Err(error)=>{let message=format!("{error:#}");let _=database.record_diagnostic("warning","updater","Automatic update check failed",Some(&message));tracing::warn!(error=%message,"automatic update skipped; continuing current version");}
-        }
-    }
+    // Update discovery runs in the desktop background. Applying an update is
+    // always an explicit user action from the Updates page.
     let peer_security=peer_security::PeerSecurity::load_or_create(&paths.config,identity.dragon_id,identity.instance_id)?;
     let node=network::NodeState::standalone_main(identity.clone());
     if let Err(error)=node.start_discovery(identity.clone()){let message=format!("{error:#}");let _=database.record_diagnostic("warning","network","Local discovery could not start",Some(&message));tracing::warn!(error=%message,"local discovery unavailable");}
