@@ -27,11 +27,10 @@ impl DragonApp {
     }
 
     fn assistant_page(&mut self, ui: &mut egui::Ui) {
-        self.assistant.poll(&self.database);
+        // Replies are collected every frame in `update`, so they are saved and
+        // shown even if the user opened another page while Dragon was answering.
         let busy = self.assistant.is_busy();
-        if busy {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-        }
+        let stopping = self.assistant.is_cancelling();
 
         ui.heading("Assistant");
         ui.label(format!("Model: {}", self.assistant.model_name()));
@@ -53,7 +52,7 @@ impl DragonApp {
                     });
                 }
                 if busy {
-                    ui.label("Dragon is thinking…");
+                    ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });
                 }
             });
 
@@ -63,6 +62,7 @@ impl DragonApp {
         ui.separator();
 
         let mut send_requested = false;
+        let mut stop_requested = false;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 90.0).max(120.0);
             ui.add(
@@ -71,11 +71,22 @@ impl DragonApp {
                     .desired_width(width)
                     .hint_text("Message Dragon…"),
             );
-            let can_send = !busy && !self.assistant.input.trim().is_empty();
-            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
-                send_requested = true;
+            if busy {
+                let label = if stopping { "Stopping…" } else { "Stop" };
+                if ui.add_enabled(!stopping, egui::Button::new(label)).clicked() {
+                    stop_requested = true;
+                }
+            } else {
+                let can_send = !self.assistant.input.trim().is_empty();
+                if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
+                    send_requested = true;
+                }
             }
         });
+
+        if stop_requested {
+            self.assistant.cancel();
+        }
 
         if send_requested {
             let text = std::mem::take(&mut self.assistant.input);
@@ -136,6 +147,12 @@ impl eframe::App for DragonApp {
         // egui only redraws on input; without this, peer counts, discovery status
         // and peer expiry would stay frozen until the mouse moves.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        // Collect finished assistant replies on every page, not just the Assistant
+        // page, so a reply is never left unsaved because the user looked elsewhere.
+        self.assistant.poll(&self.database);
+        if self.assistant.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("🐉 Dragon");
