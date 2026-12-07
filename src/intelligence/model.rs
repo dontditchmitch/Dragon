@@ -241,6 +241,70 @@ impl DecoderModel {
         )?)
     }
 
+    /// Compute vocabulary logits only for the final input position.
+    ///
+    /// This is the inference path: unlike forward(), it avoids allocating a
+    /// sequence-by-vocabulary logits matrix for every generated token.
+    pub fn forward_last(
+        &self,
+        token_ids: &[u32],
+        position_offset: usize,
+    ) -> Result<Vec<f32>, ModelError> {
+        if token_ids.is_empty() {
+            return Err(ModelError::EmptySequence);
+        }
+        let end_position = position_offset
+            .checked_add(token_ids.len())
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        if end_position > self.config.context_length {
+            return Err(ModelError::ContextExceeded {
+                requested: end_position,
+                maximum: self.config.context_length,
+            });
+        }
+
+        let hidden_size = self.config.hidden_size;
+        let embedding_count = token_ids.len()
+            .checked_mul(hidden_size)
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        let mut embedded = Vec::new();
+        embedded.try_reserve_exact(embedding_count)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+        for token in token_ids {
+            let token_index = *token as usize;
+            if token_index >= self.config.vocab_size {
+                return Err(ModelError::InvalidToken {
+                    token: *token,
+                    vocabulary: self.config.vocab_size,
+                });
+            }
+            let start = token_index * hidden_size;
+            embedded.extend_from_slice(
+                &self.token_embeddings.as_slice()[start..start + hidden_size],
+            );
+        }
+
+        let mut hidden = Tensor2D::from_vec(token_ids.len(), hidden_size, embedded)?;
+        for block in &self.blocks {
+            hidden = block.forward(&hidden, position_offset)?;
+        }
+        hidden = rms_norm_scaled(&hidden, &self.final_norm, 1e-5)?;
+        let last_row = hidden.rows() - 1;
+        let mut logits = Vec::new();
+        logits.try_reserve_exact(self.config.vocab_size)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+        for token in 0..self.config.vocab_size {
+            let embedding_start = token * hidden_size;
+            let mut dot = 0.0_f32;
+            for feature in 0..hidden_size {
+                dot += hidden.get(last_row, feature).ok_or(TensorError::InvalidShape)?
+                    * self.token_embeddings.as_slice()[embedding_start + feature];
+            }
+            logits.push(dot);
+        }
+        Ok(logits)
+    }
+
     /// Compute mean next-token cross-entropy and backpropagate it through the
     /// complete decoder, including the tied input/output token embedding table.
     ///
@@ -571,6 +635,17 @@ mod tests {
         let logits = model.forward(&[1, 2, 3], 0).unwrap();
         assert_eq!((logits.rows(), logits.cols()), (3, 300));
         assert!(logits.as_slice().iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn final_position_logits_match_last_row_of_full_forward() {
+        let model = DecoderModel::new(small_config(), 17).unwrap();
+        let full = model.forward(&[8, 9, 10, 11], 0).unwrap();
+        let final_logits = model.forward_last(&[8, 9, 10, 11], 0).unwrap();
+        assert_eq!(final_logits.len(), full.cols());
+        for (column, value) in final_logits.iter().enumerate() {
+            assert!((*value - full.get(3, column).unwrap()).abs() < 1e-6);
+        }
     }
 
     #[test]

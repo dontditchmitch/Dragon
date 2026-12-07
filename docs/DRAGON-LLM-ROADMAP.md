@@ -102,10 +102,16 @@ Current implementation includes a dependency-free f32 CPU tensor core, RoPE and 
 - Build held-out tests for instruction following, factuality, basic reasoning, and tool-use reliability.
 - Keep model behavior policy and application-side permissions separate: the model never grants itself operating-system privileges.
 
-### 6 — Local inference and packaging
+### 6 — Local inference and packaging (initial inference path implemented; optimization and deployment workflow pending)
 
-- Implement inference against Dragon's own model format.
-- Add streaming, cancellation, bounded context construction, and model-specific prompt serialization.
+- Load the native checkpoint format only after verifying the tokenizer fingerprint, exact dataset-manifest fingerprint, checkpoint checksum, architecture metadata, and tokenizer/model vocabulary agreement.
+- Connect the verified model to the Assistant through the model-agnostic LanguageModel interface.
+- Implement autoregressive greedy next-token decoding with model-specific role serialization, bounded context construction, a 128-token cap, and cooperative cancellation.
+- Load only the explicitly staged data/models/active artifact set. Missing artifacts keep the Assistant shell available but do not silently create or activate random weights.
+- Preflight active checkpoint size against a conservative 400 MiB on-disk limit for low-memory machines. The checkpoint reader still restores training optimizer state before it is discarded; a weights-only inference loader is a follow-up memory optimization.
+- Add a Native Models status page and document the required tokenizer, dataset manifest, and checkpoint files.
+- Add streaming token output, KV-cache support, sampling controls, EOS/stop-token semantics, and weights-only checkpoint loading.
+- Wire training completion/evaluation and explicit promotion into a safe model activation workflow.
 - Quantize only after validating full-precision outputs against reference results.
 - Benchmark CPU latency, peak resident memory, model size, and startup time on representative Windows and Linux machines.
 - Degrade gracefully on low-memory systems; never load a model that exceeds configured memory limits.
