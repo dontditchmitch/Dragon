@@ -280,9 +280,11 @@ impl DragonApp {
                 TrainingEvent::Paused => self.training_status = "Training paused".into(),
                 TrainingEvent::Resumed => self.training_status = "Training resumed".into(),
                 TrainingEvent::CandidateReady { run_dir, steps, validation_loss, test_loss, tokens_per_second } => {
-                    self.training_status = format!(
-                        "Candidate evaluated successfully: {steps} steps, {tokens_per_second:.1} tokens/sec"
-                    );
+                    self.training_status = if tokens_per_second > 0.0 {
+                        format!("Candidate evaluated successfully: {steps} total steps, {tokens_per_second:.1} tokens/sec in the latest run segment")
+                    } else {
+                        format!("Candidate evaluated successfully: {steps} total steps; no additional training was needed before evaluation")
+                    };
                     self.training_candidate = Some(run_dir);
                     self.training_validation_loss = Some(validation_loss);
                     self.training_test_loss = Some(test_loss);
