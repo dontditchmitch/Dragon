@@ -1,5 +1,6 @@
 ## Unreleased
 
+## [0.2.9] - 2026-12-07
 - Add non-blocking background update discovery with six-hour polling when enabled, manual checks, channel/platform/minimum-version validation, and an in-app update status.
 - Add explicit in-app download, signature/hash verification, pre-install backup, and restart handoff through the independent updater; automatic checks remain opt-in and installs require user confirmation.
 - Add a Windows/Linux release workflow that builds bootstrap bundles, creates target-specific signed manifests, and publishes only binaries/manifests to a configured public release repository.
@@ -30,19 +31,14 @@
 - Verify the cross-entropy logits derivative against finite differences.
 - Document that full Transformer backpropagation, end-to-end training, model checkpoints, and production inference remain pending.
 
-## Unreleased
-
 - Add Dragon's first complete decoder-only Transformer forward pass with deterministic initialization, tied embeddings, per-position logits, and greedy next-token selection.
 - Enforce a conservative reference-model parameter ceiling and validate token IDs, empty inputs, and context bounds before inference.
 - Keep the untrained reference model separate from the Assistant UI; training, checkpoint loading, and useful generation are not yet available.
 - Extend decoder tests for finite logits, reproducibility, causality, greedy token bounds, invalid inputs, context overflow, and model-size limits.
 
-## Unreleased
 - Begin Dragon's from-scratch LLM program with a deterministic byte-level BPE tokenizer and validated decoder-only Transformer configuration; no pretrained weights or external model runtime are used by these foundations.
 - Document staged model, training, evaluation, data provenance, checkpoint recovery, and local deployment requirements.
 - Fix a mutability error in the coordination restart regression test that caused both Windows and Ubuntu CI checks to fail.
-
-## Unreleased
 
 - Integrated the local Assistant conversation view and persistent chat history into the current Dragon mainline.
 - Added a bounded inference worker interface for Dragon's future native model.
