@@ -163,6 +163,13 @@ mod tests {
     }
 
     #[test]
+    fn compares_numeric_release_versions() {
+        assert!(is_newer_version("0.2.10", "0.2.9").unwrap());
+        assert!(!is_newer_version("0.2.8", "0.2.9").unwrap());
+        assert!(!is_newer_version("v1.2.0", "1.2").unwrap());
+    }
+
+    #[test]
     fn validates_platform_target() {
         assert!(validate_target(&release("https://example.invalid/dragon.zip")).is_ok());
         let mut other = release("https://example.invalid/dragon.zip");
