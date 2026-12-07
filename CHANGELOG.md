@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add whole-model next-token loss backpropagation through final RMSNorm, all decoder blocks, and the tied input/output embedding table.
+- Accumulate tied embedding gradients from both output projection and input lookup paths; verify a shared embedding gradient against finite differences.
+- Return structured model gradients without mutating model weights; optimizer-driven training loop remains pending.
+
 - Compose operation-level derivatives into a complete pre-norm decoder-block backward pass, including both residual paths and all block parameter gradients.
 - Add finite-difference checks for decoder-block input and parameter gradients; whole-model backpropagation remains pending.
 - Add explicit reverse-mode gradients for matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU.

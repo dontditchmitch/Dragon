@@ -12,7 +12,7 @@ pub mod training;
 pub mod transformer;
 pub mod tokenizer;
 
-pub use model::{DecoderModel, ModelError, MAX_REFERENCE_MODEL_PARAMETERS};
+pub use model::{DecoderModel, DecoderModelGradients, ModelError, MAX_REFERENCE_MODEL_PARAMETERS};
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use tensor::{Tensor2D, TensorError};
 pub use training::{

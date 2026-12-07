@@ -48,7 +48,7 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Define and validate a versionable model configuration.
 - Keep all model artifacts outside the source repository.
 
-### 1 — Tensor and model implementation (complete decoder-block backward pass implemented; whole-model integration pending)
+### 1 — Tensor and model implementation (whole-model backward pass implemented; trainer integration pending)
 
 - Choose and document a CPU tensor strategy after benchmark prototypes.
 - Implement deterministic parameter initialization with explicit seeds.
@@ -57,11 +57,11 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Add shape, numerical-stability, causality, and gradient tests.
 - Keep the reference implementation simple and inspectable before optimizing.
 
-Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. An explicit reverse-mode gradient module covers matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU. These derivatives are now composed into a complete pre-norm decoder-block backward pass, including both residual paths and gradients for every block parameter. The complete block input gradient and a query-weight gradient are checked against finite differences. Whole-model gradient propagation through the embedding table, stacked blocks, final norm, and tied output projection remains pending, so end-to-end training remains unavailable.
+Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. An explicit reverse-mode gradient module covers matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU. These derivatives are now composed into a complete pre-norm decoder-block backward pass, including both residual paths and gradients for every block parameter. The complete block input gradient and a query-weight gradient are checked against finite differences. Whole-model loss backpropagation now traverses the final RMSNorm, every decoder block, and the tied output projection; it accumulates the output-side and input-lookup gradients into the shared embedding table. A finite-difference test validates a tied embedding parameter gradient, including a repeated input token. The model returns structured gradients without mutating weights. The optimizer-driven training loop, checkpointing, and validation runner remain pending.
 
 ### 2 — Training engine (foundational primitives implemented; end-to-end training pending)
 
-- Connect next-token cross-entropy to whole-model backpropagation and optimizer updates.
+- Connect whole-model gradients to AdamW updates in a resumable training loop.
 - Add optimizer state, gradient clipping, learning-rate schedule, batching, and validation.
 - Add deterministic checkpoint save/restore, including optimizer and RNG state.
 - Support interruption and resume without silently resetting training progress.

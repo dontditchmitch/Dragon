@@ -5,9 +5,11 @@
 //! capable of useful language generation until a trained checkpoint exists.
 
 use super::{
+    autograd::rms_norm_scaled_backward,
     model_config::{ModelConfig, ModelConfigError},
     tensor::{Tensor2D, TensorError},
-    transformer::{rms_norm_scaled, TransformerBlockWeights},
+    training::{cross_entropy_with_gradients, TrainingError},
+    transformer::{rms_norm_scaled, TransformerBlockGradients, TransformerBlockWeights},
 };
 use std::{cmp::Ordering, fmt};
 
@@ -20,6 +22,7 @@ pub const MAX_REFERENCE_MODEL_PARAMETERS: u64 = 128_000_000;
 pub enum ModelError {
     InvalidConfig(ModelConfigError),
     Tensor(TensorError),
+    Training(TrainingError),
     EmptySequence,
     ContextExceeded { requested: usize, maximum: usize },
     InvalidToken { token: u32, vocabulary: usize },
@@ -32,6 +35,7 @@ impl fmt::Display for ModelError {
         match self {
             Self::InvalidConfig(error) => write!(f, "invalid model configuration: {error}"),
             Self::Tensor(error) => write!(f, "tensor operation failed: {error}"),
+            Self::Training(error) => write!(f, "training operation failed: {error}"),
             Self::EmptySequence => write!(f, "model input must contain at least one token"),
             Self::ContextExceeded { requested, maximum } => {
                 write!(f, "requested context position {requested} exceeds model limit {maximum}")
@@ -60,6 +64,21 @@ impl From<TensorError> for ModelError {
     fn from(error: TensorError) -> Self {
         Self::Tensor(error)
     }
+}
+
+impl From<TrainingError> for ModelError {
+    fn from(error: TrainingError) -> Self {
+        Self::Training(error)
+    }
+}
+
+/// Gradients for the model's tied embedding table, final normalization,
+/// and decoder blocks in forward layer order.
+#[derive(Clone, Debug)]
+pub struct DecoderModelGradients {
+    pub token_embeddings: Tensor2D,
+    pub final_norm: Vec<f32>,
+    pub blocks: Vec<TransformerBlockGradients>,
 }
 
 /// A decoder-only Transformer with tied input/output token embeddings.
@@ -213,6 +232,131 @@ impl DecoderModel {
         )?)
     }
 
+    /// Compute mean next-token cross-entropy and backpropagate it through the
+    /// complete decoder, including the tied input/output token embedding table.
+    ///
+    /// This is the first end-to-end model gradient path. It returns gradients
+    /// without mutating parameters; optimizer integration remains a separate step.
+    pub fn loss_and_backward(
+        &self,
+        token_ids: &[u32],
+        target_ids: &[u32],
+        position_offset: usize,
+    ) -> Result<(f32, DecoderModelGradients), ModelError> {
+        if token_ids.is_empty() {
+            return Err(ModelError::EmptySequence);
+        }
+        if token_ids.len() != target_ids.len() {
+            return Err(ModelError::Training(TrainingError::ShapeMismatch));
+        }
+        let end_position = position_offset
+            .checked_add(token_ids.len())
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        if end_position > self.config.context_length {
+            return Err(ModelError::ContextExceeded {
+                requested: end_position,
+                maximum: self.config.context_length,
+            });
+        }
+
+        let hidden_size = self.config.hidden_size;
+        let embedding_count = token_ids.len()
+            .checked_mul(hidden_size)
+            .ok_or(ModelError::AllocationSizeOverflow)?;
+        let mut embedded = Vec::new();
+        embedded.try_reserve_exact(embedding_count)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+        for token in token_ids {
+            let token_index = *token as usize;
+            if token_index >= self.config.vocab_size {
+                return Err(ModelError::InvalidToken {
+                    token: *token,
+                    vocabulary: self.config.vocab_size,
+                });
+            }
+            let start = token_index * hidden_size;
+            embedded.extend_from_slice(&self.token_embeddings.as_slice()[start..start + hidden_size]);
+        }
+
+        // Keep each block input for reverse traversal. The first entry is the
+        // token embedding output; each subsequent entry is one block output.
+        let mut hidden_states = Vec::with_capacity(self.blocks.len() + 1);
+        hidden_states.push(Tensor2D::from_vec(token_ids.len(), hidden_size, embedded)?);
+        for block in &self.blocks {
+            let next = block.forward(hidden_states.last().ok_or(TensorError::InvalidShape)?, position_offset)?;
+            hidden_states.push(next);
+        }
+        let final_block_output = hidden_states.last().ok_or(TensorError::InvalidShape)?;
+        let final_hidden = rms_norm_scaled(final_block_output, &self.final_norm, 1e-5)?;
+
+        // Tied output projection: logits = final_hidden × token_embeddings^T.
+        let mut logits = Tensor2D::zeros(token_ids.len(), self.config.vocab_size)?;
+        for row in 0..token_ids.len() {
+            for token in 0..self.config.vocab_size {
+                let embedding_start = token * hidden_size;
+                let mut dot = 0.0_f32;
+                for feature in 0..hidden_size {
+                    dot += final_hidden.get(row, feature).ok_or(TensorError::InvalidShape)?
+                        * self.token_embeddings.as_slice()[embedding_start + feature];
+                }
+                logits.set(row, token, dot);
+            }
+        }
+        let (loss, logits_gradient) = cross_entropy_with_gradients(&logits, target_ids)?;
+
+        // Backpropagate through the tied output projection. This produces an
+        // output-side embedding gradient that will later be accumulated with
+        // the input lookup gradient from the tokenization path.
+        let mut final_hidden_gradient = Tensor2D::zeros(token_ids.len(), hidden_size)?;
+        let mut embedding_gradient = Tensor2D::zeros(self.config.vocab_size, hidden_size)?;
+        for row in 0..token_ids.len() {
+            for token in 0..self.config.vocab_size {
+                let d_logit = logits_gradient.get(row, token).ok_or(TensorError::InvalidShape)?;
+                let embedding_start = token * hidden_size;
+                for feature in 0..hidden_size {
+                    let old_hidden = final_hidden_gradient.get(row, feature).ok_or(TensorError::InvalidShape)?;
+                    let embedding = self.token_embeddings.as_slice()[embedding_start + feature];
+                    final_hidden_gradient.set(row, feature, old_hidden + d_logit * embedding);
+
+                    let old_embedding = embedding_gradient.get(token, feature).ok_or(TensorError::InvalidShape)?;
+                    let hidden_value = final_hidden.get(row, feature).ok_or(TensorError::InvalidShape)?;
+                    embedding_gradient.set(token, feature, old_embedding + d_logit * hidden_value);
+                }
+            }
+        }
+
+        let (mut hidden_gradient, final_norm_gradient) = rms_norm_scaled_backward(
+            final_block_output, &self.final_norm, 1e-5, &final_hidden_gradient,
+        )?;
+
+        // Reverse through all decoder blocks and restore gradients to forward order.
+        let mut block_gradients = Vec::with_capacity(self.blocks.len());
+        for layer in (0..self.blocks.len()).rev() {
+            let (input_gradient, block_gradient) = self.blocks[layer].backward(
+                &hidden_states[layer], position_offset, &hidden_gradient,
+            )?;
+            hidden_gradient = input_gradient;
+            block_gradients.push(block_gradient);
+        }
+        block_gradients.reverse();
+
+        // Accumulate the input embedding lookup path into the same tied table.
+        for (row, token) in token_ids.iter().enumerate() {
+            let token_index = *token as usize;
+            for feature in 0..hidden_size {
+                let old = embedding_gradient.get(token_index, feature).ok_or(TensorError::InvalidShape)?;
+                let input_gradient = hidden_gradient.get(row, feature).ok_or(TensorError::InvalidShape)?;
+                embedding_gradient.set(token_index, feature, old + input_gradient);
+            }
+        }
+
+        Ok((loss, DecoderModelGradients {
+            token_embeddings: embedding_gradient,
+            final_norm: final_norm_gradient,
+            blocks: block_gradients,
+        }))
+    }
+
     /// Select the highest-logit token at the final sequence position.
     /// Sampling strategies are intentionally kept outside this reference core.
     pub fn greedy_next_token(
@@ -314,6 +458,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn whole_model_backward_matches_tied_embedding_finite_difference() {
+        use super::super::training::cross_entropy_with_gradients;
+
+        fn objective(model: &DecoderModel, inputs: &[u32], targets: &[u32]) -> f32 {
+            let logits = model.forward(inputs, 0).unwrap();
+            cross_entropy_with_gradients(&logits, targets).unwrap().0
+        }
+        fn numerical<F: Fn(f32) -> f32>(value: f32, f: F) -> f32 {
+            let epsilon = 1e-3;
+            (f(value + epsilon) - f(value - epsilon)) / (2.0 * epsilon)
+        }
+
+        let model = DecoderModel::new(small_config(), 73).unwrap();
+        let inputs = [1, 2, 1];
+        let targets = [2, 1, 3];
+        let (loss, gradients) = model.loss_and_backward(&inputs, &targets, 0).unwrap();
+        assert!(loss.is_finite() && loss > 0.0);
+        assert_eq!(gradients.blocks.len(), model.blocks.len());
+        assert!(gradients.token_embeddings.as_slice().iter().all(|value| value.is_finite()));
+
+        let original = model.token_embeddings.get(1, 0).unwrap();
+        let numeric = numerical(original, |candidate| {
+            let mut changed = DecoderModel::new(small_config(), 73).unwrap();
+            changed.token_embeddings.set(1, 0, candidate);
+            objective(&changed, &inputs, &targets)
+        });
+        let analytic = gradients.token_embeddings.get(1, 0).unwrap();
+        assert!((numeric - analytic).abs() < 2e-3, "numeric={numeric}, analytic={analytic}");
+    }
+
+    #[test]
+    fn whole_model_backward_rejects_invalid_targets_and_shapes() {
+        let model = DecoderModel::new(small_config(), 79).unwrap();
+        assert!(matches!(
+            model.loss_and_backward(&[1, 2], &[1], 0),
+            Err(ModelError::Training(TrainingError::ShapeMismatch))
+        ));
+        assert!(matches!(
+            model.loss_and_backward(&[1], &[300], 0),
+            Err(ModelError::Training(TrainingError::InvalidTarget { .. }))
+        ));
     }
 
     #[test]
