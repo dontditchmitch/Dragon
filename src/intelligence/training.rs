@@ -220,6 +220,7 @@ impl AdamWState {
 }
 
 /// AdamW optimizer over a caller-owned flat parameter vector.
+#[derive(Clone, Debug)]
 pub struct AdamW {
     config: TrainingConfig,
     state: AdamWState,
