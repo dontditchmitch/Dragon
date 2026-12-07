@@ -17,6 +17,7 @@ mod update_cache;
 mod update_flow;
 mod update_service;
 
+use assistant::LanguageModel;
 use anyhow::Context;
 fn main() -> anyhow::Result<()> {
     let paths=config::AppPaths::discover()?; paths.ensure()?;
