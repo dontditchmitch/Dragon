@@ -623,7 +623,8 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     let parent = active_dir.parent().ok_or("active model directory has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));    fs::create_dir(&staging).map_err(|e| e.to_string())?;
+    let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));
+    fs::create_dir(&staging).map_err(|e| e.to_string())?;
     for file in ["tokenizer.json", "dataset-manifest.json"] {
         if let Err(error) = fs::copy(run_dir.join(file), staging.join(file)) {
             let _ = fs::remove_dir_all(&staging);
@@ -718,10 +719,21 @@ mod tests {
         let optimizer = AdamW::new(TrainingConfig {
             warmup_steps: 20, total_steps: 20, ..TrainingConfig::default()
         }, model.parameter_count() as usize).unwrap();
-        let progress = TrainingProgress {
+        let mut progress = TrainingProgress {
             optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
             seed: 42, run_config_json: String::new(),
         };
+        let run_config = TrainingRunConfig {
+            batch_size: 1, sequence_length: TRAINING_SEQUENCE_LENGTH,
+            max_steps: 1, validation_interval: 0, max_validation_batches: 0,
+        };
+        super::run_training_resumable(
+            &mut model, &mut optimizer, &(0_u32..256).collect::<Vec<_>>(),
+            None, &run_config, &mut progress, 0, || false,
+            |_, _, _| Ok(()), |_| {},
+        ).unwrap();
+        assert_eq!(progress.optimizer_step, 1);
+        assert_eq!(progress.run_config_json, expected_training_run_identity().unwrap());
         let metadata = CheckpointMetadata {
             tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
             dataset_manifest_sha256: dataset_hash.clone(),
