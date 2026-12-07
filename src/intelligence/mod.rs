@@ -6,6 +6,8 @@
 //! and reusable training primitives.
 pub mod autograd;
 pub mod checkpoint;
+pub mod dataset;
+pub mod dataset_prepare;
 pub mod local_dataset;
 pub mod model;
 pub mod model_config;
@@ -14,9 +16,12 @@ pub mod training;
 pub mod training_runner;
 pub mod transformer;
 pub mod tokenizer;
+pub mod streaming_runner;
 pub mod token_corpus;
 
-pub use local_dataset::{prepare_dataset, DatasetError, DatasetManifest, DatasetPrepareRequest, DatasetPrepareSummary, DatasetSource};
+pub use dataset_prepare::{prepare_approved_conversations, DatasetPreparationConfig, PreparationError, PreparedDataset};
+pub use dataset::{count_splits, read_approved_conversations, split_for_source, ConversationExample, ConversationTurn, DatasetError, DatasetManifest, DatasetSource, DatasetSplit};
+pub use local_dataset::{prepare_dataset, DatasetPrepareRequest, DatasetPrepareSummary};
 pub use checkpoint::{
     load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata,
     RestoredTrainingState, TrainingProgress,
@@ -35,3 +40,4 @@ pub use training_runner::{
 pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};
 pub use token_corpus::{write_token_corpus, TokenCorpus, TokenCorpusError};
+pub use streaming_runner::run_training_from_token_corpus;
