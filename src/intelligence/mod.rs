@@ -12,6 +12,7 @@ pub mod local_dataset;
 pub mod model;
 pub mod model_config;
 pub mod inference;
+pub mod instruction_dataset;
 pub mod tensor;
 pub mod training;
 pub mod training_runner;
@@ -31,6 +32,7 @@ pub use checkpoint::{
 pub use model::{DecoderModel, DecoderModelGradients, ModelError, TrainingStepResult, MAX_REFERENCE_MODEL_PARAMETERS};
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use inference::NativeLanguageModel;
+pub use instruction_dataset::{prepare_instruction_dataset, InstructionDatasetManifest, InstructionDatasetRequest, InstructionDatasetSummary, InstructionExample};
 pub use tensor::{Tensor2D, TensorError};
 pub use training::{
     clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState,
