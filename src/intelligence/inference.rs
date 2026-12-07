@@ -96,14 +96,11 @@ impl NativeLanguageModel {
     }
 
     fn next_token(&self, context: &[u32]) -> Result<u32> {
-        let logits = self.model.forward(context, 0)
-            .context("run Dragon Transformer forward pass")?;
-        let row = logits.rows().checked_sub(1)
-            .context("model returned no output positions")?;
+        let logits = self.model.forward_last(context, 0)
+            .context("run Dragon Transformer inference pass")?;
         let mut best_token = 0_u32;
         let mut best_logit = f32::NEG_INFINITY;
-        for token in 0..logits.cols() {
-            let value = logits.get(row, token).context("read next-token logits")?;
+        for (token, value) in logits.into_iter().enumerate() {
             if !value.is_finite() {
                 bail!("model produced non-finite next-token logits");
             }
