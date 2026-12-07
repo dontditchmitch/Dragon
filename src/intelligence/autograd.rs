@@ -167,7 +167,6 @@ pub fn swiglu_backward(
     }
     let (dx_gate, d_gate_weight) = matmul_backward(input, gate_weight, &d_gate)?;
     let (dx_up, d_up_weight) = matmul_backward(input, up_weight, &d_up)?;
-    add_in_place(&mut dx_gate.clone(), &dx_up)?;
     let mut dx = dx_gate;
     add_in_place(&mut dx, &dx_up)?;
     Ok((dx, d_gate_weight, d_up_weight, d_down))
@@ -352,10 +351,10 @@ mod tests {
         let k = Tensor2D::from_vec(2, 2, vec![0.1, -0.2, 0.3, 0.5]).unwrap();
         let v = Tensor2D::from_vec(2, 2, vec![0.4, 0.2, -0.1, 0.7]).unwrap();
         let upstream = Tensor2D::from_vec(2, 2, vec![0.3, -0.4, 0.2, 0.6]).unwrap();
-        let (dq, _, _) = causal_self_attention_backward(&q, &k, &v, 1, 0, &upstream).unwrap();
-        let numeric = finite_difference(&qv, 0, |values| {
+        let (dq, _, _) = causal_self_attention_backward(&q, &k, &v, 1, 1, &upstream).unwrap();
+        let numeric = finite_difference(&qv, 2, |values| {
             let query = Tensor2D::from_vec(2, 2, values.to_vec()).unwrap();
-            let y = causal_self_attention(&query, &k, &v, 1, 0).unwrap();
+            let y = causal_self_attention(&query, &k, &v, 1, 1).unwrap();
             y.as_slice().iter().zip(upstream.as_slice()).map(|(a,b)|a*b).sum()
         });
         assert!((numeric - dq.as_slice()[0]).abs() < 6e-4);
