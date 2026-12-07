@@ -16,7 +16,7 @@ TARGETS = {
     "windows-x86_64": "windows",
     "linux-x86_64": "linux",
 }
-VERSION_RE = re.compile(r"^[0-9]+(?:\\.[0-9]+){1,3}$")
+VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}$")
 
 
 def parse_version(value: str) -> tuple[int, ...]:
