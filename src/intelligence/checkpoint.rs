@@ -297,7 +297,6 @@ fn load_checkpoint_file(
 ) -> Result<RestoredTrainingState, String> {
     validate_fingerprint(tokenizer_hash)?;
     validate_fingerprint(dataset_hash)?;
-    let path = path.as_ref();
     let file_size = fs::metadata(path).map_err(|error| error.to_string())?.len();
     if file_size < HEADER_BYTES + CHECKSUM_BYTES {
         return Err("checkpoint is truncated".into());
