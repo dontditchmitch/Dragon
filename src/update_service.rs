@@ -145,7 +145,7 @@ mod tests {
         let mut status = UpdateStatus::Disabled;
         while std::time::Instant::now() < deadline {
             service.poll(&mut status);
-            if matches!(status, UpdateStatus::NotConfigured) {
+            if matches!(&status, UpdateStatus::NotConfigured) {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
