@@ -19,5 +19,5 @@ pub use training::{
     clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState,
     TokenBatch, TokenBatcher, TrainingConfig, TrainingError,
 };
-pub use transformer::{apply_rope, causal_self_attention};
+pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};
