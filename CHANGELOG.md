@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Compose operation-level derivatives into a complete pre-norm decoder-block backward pass, including both residual paths and all block parameter gradients.
+- Add finite-difference checks for decoder-block input and parameter gradients; whole-model backpropagation remains pending.
 - Add explicit reverse-mode gradients for matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU.
 - Add finite-difference checks for the operation-level backward functions; full decoder-block/model gradient composition remains pending.
 - Add native LLM training primitives: stable next-token cross-entropy and logits gradients, sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with serializable optimizer state.
