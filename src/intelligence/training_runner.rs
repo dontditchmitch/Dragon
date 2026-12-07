@@ -8,7 +8,31 @@ use super::{
     model::{DecoderModel, ModelError},
     training::{cross_entropy_with_gradients, TokenBatcher, TrainingError},
 };
-use std::time::Instant;
+use std::{fmt, time::Instant};
+
+/// Errors from a corpus run, preserving model failures separately from
+/// batching/configuration failures.
+#[derive(Debug)]
+pub enum TrainingRunError {
+    Training(TrainingError),
+    Model(ModelError),
+}
+
+impl fmt::Display for TrainingRunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Training(error) => write!(f, "training runner failed: {error}"),
+            Self::Model(error) => write!(f, "model training/evaluation failed: {error}"),
+        }
+    }
+}
+impl std::error::Error for TrainingRunError {}
+impl From<TrainingError> for TrainingRunError {
+    fn from(error: TrainingError) -> Self { Self::Training(error) }
+}
+impl From<ModelError> for TrainingRunError {
+    fn from(error: ModelError) -> Self { Self::Model(error) }
+}
 
 /// Bounds each training/evaluation allocation and controls the run length.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,17 +98,11 @@ pub struct TrainingRunSummary {
     pub tokens_per_second: f64,
 }
 
-fn model_error(error: ModelError) -> TrainingError {
-    TrainingError::ModelFailure(error.to_string())
-}
-
 /// Run deterministic sequential next-token training for at most max_steps.
 ///
 /// When the end of the supplied corpus is reached, the runner begins another
 /// deterministic pass from its start. The caller owns corpus loading/splitting
-/// and must supply a genuinely held-out validation slice. Progress is emitted
-/// after every update; callers can use the callback to log or request a stop
-/// in a later runner revision.
+/// and must supply a genuinely held-out validation slice.
 pub fn run_training<F>(
     model: &mut DecoderModel,
     optimizer: &mut super::training::AdamW,
@@ -92,7 +110,7 @@ pub fn run_training<F>(
     validation_tokens: Option<&[u32]>,
     config: &TrainingRunConfig,
     mut on_progress: F,
-) -> Result<TrainingRunSummary, TrainingError>
+) -> Result<TrainingRunSummary, TrainingRunError>
 where
     F: FnMut(&TrainingMetrics),
 {
@@ -114,8 +132,7 @@ where
 
         while steps_completed < config.max_steps {
             let Some(batch) = batches.next_batch() else { break };
-            let result = model.train_step(&batch.inputs, &batch.targets, 0, optimizer)
-                .map_err(model_error)?;
+            let result = model.train_step(&batch.inputs, &batch.targets, 0, optimizer)?;
             steps_completed += 1;
             tokens_processed = tokens_processed.saturating_add(stride as u64);
             final_training_loss = result.loss;
@@ -158,7 +175,9 @@ where
         }
 
         if !made_progress {
-            return Err(TrainingError::InvalidConfig("training corpus contains no complete batch"));
+            return Err(TrainingError::InvalidConfig(
+                "training corpus contains no complete batch",
+            ).into());
         }
     }
 
@@ -185,23 +204,27 @@ pub fn evaluate_corpus(
     batch_size: usize,
     sequence_length: usize,
     max_batches: usize,
-) -> Result<f32, TrainingError> {
-    if max_batches == 0 || sequence_length == 0 || sequence_length > model.config().context_length {
-        return Err(TrainingError::InvalidConfig("validation batch/context limits"));
+) -> Result<f32, TrainingRunError> {
+    if max_batches == 0 || batch_size == 0 || sequence_length == 0
+        || sequence_length > model.config().context_length
+    {
+        return Err(TrainingError::InvalidConfig("validation batch/context limits").into());
     }
     let mut batches = TokenBatcher::new(tokens, batch_size, sequence_length)?;
     let mut weighted_loss = 0.0_f64;
     let mut evaluated_tokens = 0_u64;
     for _ in 0..max_batches {
         let Some(batch) = batches.next_batch() else { break };
-        let logits = model.forward(&batch.inputs, 0).map_err(model_error)?;
+        let logits = model.forward(&batch.inputs, 0)?;
         let (loss, _) = cross_entropy_with_gradients(&logits, &batch.targets)?;
         let count = batch.targets.len() as u64;
         weighted_loss += f64::from(loss) * count as f64;
         evaluated_tokens += count;
     }
     if evaluated_tokens == 0 {
-        return Err(TrainingError::InvalidConfig("validation corpus contains no complete batch"));
+        return Err(TrainingError::InvalidConfig(
+            "validation corpus contains no complete batch",
+        ).into());
     }
     Ok((weighted_loss / evaluated_tokens as f64) as f32)
 }
@@ -209,9 +232,7 @@ pub fn evaluate_corpus(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intelligence::{
-        AdamW, ModelConfig, TrainingConfig,
-    };
+    use crate::intelligence::{AdamW, ModelConfig, TrainingConfig};
 
     fn small_model() -> DecoderModel {
         DecoderModel::new(ModelConfig {
@@ -227,13 +248,12 @@ mod tests {
     #[test]
     fn corpus_runner_trains_and_reports_validation_metrics() {
         let mut model = small_model();
-        let mut training = TrainingConfig {
+        let training = TrainingConfig {
             learning_rate: 1e-3,
             warmup_steps: 0,
             total_steps: 4,
             ..TrainingConfig::default()
         };
-        training.total_steps = 4;
         let mut optimizer = AdamW::new(training, model.parameter_count() as usize).unwrap();
         let train_tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
         let validation_tokens = [3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -266,7 +286,7 @@ mod tests {
     #[test]
     fn validation_does_not_change_optimizer_state() {
         let model = small_model();
-        let mut optimizer = AdamW::new(TrainingConfig::default(), model.parameter_count() as usize).unwrap();
+        let optimizer = AdamW::new(TrainingConfig::default(), model.parameter_count() as usize).unwrap();
         let state = optimizer.state().clone();
         let loss = evaluate_corpus(&model, &[1, 2, 3, 4, 5], 1, 2, 2).unwrap();
         assert!(loss.is_finite());
