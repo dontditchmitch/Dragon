@@ -580,15 +580,102 @@ mod tests {
         }
     }
 
+    struct GatedModel {
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl LanguageModel for GatedModel {
+        fn name(&self) -> &str {
+            "gated"
+        }
+
+        fn generate(&self, _request: &GenerationRequest) -> Result<String> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                self.started.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            Ok("released".into())
+        }
+    }
+
     #[test]
-    fn a_request_cancelled_while_queued_never_reaches_the_model() {
+    fn a_request_cancelled_while_actually_queued_never_reaches_the_model() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut engine = Engine::start(Arc::new(CountingModel { calls: calls.clone() })).unwrap();
-        let request = GenerationRequest::new(vec![message(ChatRole::User, "x")], 8);
-        request.cancel.cancel();
-        engine.submit(request).unwrap();
-        assert!(matches!(wait_for_events(&engine).pop(), Some(Event::Cancelled { .. })));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let model = GatedModel {
+            started: started_tx,
+            release: std::sync::Mutex::new(release_rx),
+            calls: calls.clone(),
+        };
+        let mut engine = Engine::start(Arc::new(model)).unwrap();
+
+        let first_id = engine
+            .submit(GenerationRequest::new(vec![message(ChatRole::User, "first")], 8))
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let queued = GenerationRequest::new(vec![message(ChatRole::User, "queued")], 8);
+        let cancel = queued.cancel.clone();
+        let queued_id = engine.submit(queued).unwrap();
+        cancel.cancel();
+        release_tx.send(()).unwrap();
+
+        let mut events = Vec::new();
+        for _ in 0..300 {
+            events.extend(engine.poll());
+            if events.len() >= 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Finished { id, .. } if *id == first_id
+        )));
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Cancelled { id } if *id == queued_id
+        )));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn rejected_send_rolls_back_its_persisted_user_message() {
+        let database = crate::memory::open_temp_database();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let model = GatedModel {
+            started: started_tx,
+            release: std::sync::Mutex::new(release_rx),
+            calls,
+        };
+        let mut assistant =
+            Assistant::new(&database, Uuid::new_v4(), Arc::new(model)).unwrap();
+
+        assistant.engine.submit(GenerationRequest::new(
+            vec![message(ChatRole::User, "active")],
+            8,
+        )).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // The first request is running, so fill every waiting slot behind it.
+        for index in 0..JOB_QUEUE_DEPTH {
+            assistant.engine.submit(GenerationRequest::new(
+                vec![message(ChatRole::User, &format!("queued {index}"))],
+                8,
+            )).unwrap();
+        }
+
+        let error = assistant.send(&database, "this must be rolled back").unwrap_err();
+        assert!(format!("{error:#}").contains("busy"));
+        assert!(assistant.messages.is_empty());
+        assert!(database.load_messages(assistant.conversation, 10).unwrap().is_empty());
+
+        // Always release the worker so this test cannot leave it blocked.
+        release_tx.send(()).unwrap();
     }
 
     #[test]
