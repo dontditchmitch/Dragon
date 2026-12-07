@@ -59,13 +59,12 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 
 Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. An explicit reverse-mode gradient module covers matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU. These derivatives are composed into a complete pre-norm decoder-block backward pass, including both residual paths and gradients for every block parameter. Whole-model loss backpropagation traverses the final RMSNorm, every decoder block, and the tied output projection; it accumulates the output-side and input-lookup gradients into the shared embedding table. A single-batch `train_step` applies AdamW transactionally. The corpus runner repeats deterministic sequential batches, emits per-step loss/gradient/LR/throughput metrics, and performs bounded held-out validation without updating optimizer state. The versioned checkpoint API persists model configuration and weights, optimizer configuration and moments, run progress, tokenizer and dataset-manifest fingerprints, code revision, and timestamp. Weight and optimizer arrays use a compact little-endian binary payload with streaming SHA-256 verification, bounded parameter counts, compatibility checks, and a synced temporary file with a previous-file backup. The corpus runner resumes from an exact deterministic batch cursor, supports periodic checkpoint callbacks, and honors graceful stop requests between optimizer steps. An automated test compares an interrupted-and-resumed run against an uninterrupted run and checks exact model parameters and optimizer moments.
 
-### 2 — Training engine (corpus runner, validation, and initial checkpoint persistence implemented; resume orchestration pending)
+### 2 — Training engine (checkpoint persistence and resumable runner implemented; corpus streaming pending)
 
 - Add bounded local corpus file streaming and deterministic run metadata.
-- Integrate checkpoints with the runner, including exact batch cursor and optimizer progress.
-- Support periodic checkpoint callbacks and graceful stop/interruption.
-- Prove resumed-run equivalence against an uninterrupted run, including identical model parameters and optimizer moments.
 - Keep checkpoint and corpus artifacts outside Git.
+- Benchmark checkpoint save/load peak memory and throughput on representative Windows and Linux machines.
+- Test recovery behavior under interrupted writes and filesystem errors.
 - Report tokens/second, loss, validation loss, memory use, and elapsed time.
 
 ### 3 — Data pipeline
