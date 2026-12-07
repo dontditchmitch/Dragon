@@ -582,8 +582,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>) -> Result<Option<PathBuf>, String> {
     let run_dir = run_dir.as_ref();
     let active_dir = active_dir.as_ref();
-    if read_run_manifest(run_dir)?.status != "evaluated" {
-        return Err("only a fully evaluated training run can be promoted".into());
+    let run_manifest = read_run_manifest(run_dir)?;
+    if run_manifest.status != "evaluated"
+        || !run_manifest.validation_loss.is_some_and(f32::is_finite)
+        || !run_manifest.test_loss.is_some_and(f32::is_finite)
+    {
+        return Err("only a fully evaluated training run with persisted finite validation/test metrics can be promoted".into());
     }
     super::NativeLanguageModel::load(run_dir)
         .map_err(|error| format!("candidate verification failed: {error:#}"))?;
