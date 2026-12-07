@@ -38,6 +38,19 @@ The starter configuration is an approximately 45-million-parameter research mode
 
 Parameter estimates are approximate and must be reconciled with the eventual implementation before allocating a training run.
 
+## Training experience and usability
+
+The desktop app must expose model training as a guided, understandable workflow rather than requiring users to edit TOML or run raw commands.
+
+- Add a dedicated Model Training page with a clear readiness state and a five-stage flow: choose data, prepare/verify, configure, train/monitor, evaluate/promote.
+- Provide a beginner path with conservative, hardware-aware presets; keep advanced optimizer/model controls optional and explain each setting in plain language.
+- Show dataset provenance, license, language, size, preprocessing, split counts, and privacy status before training can start.
+- Display live training and validation loss, tokens processed, tokens/second, elapsed time, memory use, current checkpoint, and estimated remaining work when it can be calculated reliably.
+- Provide safe pause/resume/stop controls, automatic checkpointing, visible error messages, and a clear recovery action.
+- Explain that pretraining and assistant instruction tuning are different stages; never imply a checkpoint is useful or active until evaluation and explicit promotion.
+- Keep all controls responsive and accessible at smaller window sizes; use plain labels, tooltips/help text, and sensible defaults.
+- Do not expose a Start button until the complete data and training pipeline is connected. The current Training page is an honest status/roadmap view, not a claim that corpus training is ready from the GUI.
+
 ## Milestones
 
 ### 0 — Reproducible foundations (implemented)
