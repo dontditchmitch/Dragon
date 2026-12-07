@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Add compact binary checkpoints for model weights and AdamW moments, with versioned metadata, streaming SHA-256 integrity verification, tokenizer/dataset compatibility checks, finite-state validation, and backup-aware atomic replacement.
+- Add compact binary checkpoints for model weights and AdamW moments, with versioned metadata, streaming SHA-256 integrity verification, tokenizer/dataset compatibility checks, finite-state validation, and backup-aware replacement.
 - Add resumable corpus training from an exact deterministic batch cursor, periodic checkpoint callbacks, and graceful stop handling between optimizer steps.
 - Verify checkpoint round trips, corruption/truncation rejection, backup retention, and exact equivalence between interrupted/resumed and uninterrupted training.
 
