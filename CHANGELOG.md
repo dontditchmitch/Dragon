@@ -1,4 +1,5 @@
 ## Unreleased
+- Add disk-backed token-corpus training batches and explicit-approval conversation dataset preparation with source-level split isolation. Training reads bounded token batches from disk, but conversation preparation still materializes approved examples and encoded split tokens in memory; use modest datasets on low-memory devices. The engine milestone does not yet wire training controls, disk-backed validation, checkpoint promotion, or native Assistant inference into the desktop UI.
 - Connect the local dataset-preparation module to the desktop Training page. Users can enter local UTF-8 source paths, provenance/license/language/date metadata, choose an output directory, and explicitly authorize private data before preparation.
 - Export the dataset-preparation API and update the dataset guide and README with the active GUI workflow and its memory/training limitations.
 
