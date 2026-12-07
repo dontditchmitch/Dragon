@@ -5,10 +5,11 @@
 //! capable of useful language generation until a trained checkpoint exists.
 
 use super::{
+    autograd::rms_norm_scaled_backward,
     model_config::{ModelConfig, ModelConfigError},
     tensor::{Tensor2D, TensorError},
     training::{cross_entropy_with_gradients, TrainingError},
-    transformer::{rms_norm_scaled, rms_norm_scaled_backward, TransformerBlockGradients, TransformerBlockWeights},
+    transformer::{rms_norm_scaled, TransformerBlockGradients, TransformerBlockWeights},
 };
 use std::{cmp::Ordering, fmt};
 
@@ -472,7 +473,7 @@ mod tests {
             (f(value + epsilon) - f(value - epsilon)) / (2.0 * epsilon)
         }
 
-        let mut model = DecoderModel::new(small_config(), 73).unwrap();
+        let model = DecoderModel::new(small_config(), 73).unwrap();
         let inputs = [1, 2, 1];
         let targets = [2, 1, 3];
         let (loss, gradients) = model.loss_and_backward(&inputs, &targets, 0).unwrap();
