@@ -575,6 +575,59 @@ mod tests {
     }
 
     #[test]
+    fn discovers_only_runs_with_verified_checkpoint_and_corpus_artifacts() {
+        let root = temp_dir();
+        let run_dir = root.join("run-fixture");
+        fs::create_dir_all(&run_dir).unwrap();
+        let tokenizer = Tokenizer::train(["dragon recovery fixture"], 256, 2).unwrap();
+        let tokenizer_bytes = serde_json::to_vec_pretty(&tokenizer).unwrap();
+        fs::write(run_dir.join("tokenizer.json"), &tokenizer_bytes).unwrap();
+        let dataset_bytes = br#"{\"dataset\":\"fixture\",\"version\":1}"#;
+        fs::write(run_dir.join("dataset-manifest.json"), dataset_bytes).unwrap();
+        write_token_corpus(run_dir.join("train.tokens"), 0_u32..256).unwrap();
+        write_token_corpus(run_dir.join("validation.tokens"), 0_u32..128).unwrap();
+        write_token_corpus(run_dir.join("test.tokens"), 0_u32..128).unwrap();
+        let train = TokenCorpus::open(run_dir.join("train.tokens")).unwrap();
+        let validation = TokenCorpus::open(run_dir.join("validation.tokens")).unwrap();
+        let test = TokenCorpus::open(run_dir.join("test.tokens")).unwrap();
+        let dataset_hash = hex::encode(Sha256::digest(dataset_bytes));
+        let model = DecoderModel::new(ModelConfig {
+            vocab_size: tokenizer.vocabulary_size(), context_length: 8,
+            hidden_size: 8, num_layers: 1, num_attention_heads: 2,
+            intermediate_size: 16,
+        }, 42).unwrap();
+        let optimizer = AdamW::new(TrainingConfig {
+            warmup_steps: 0, total_steps: 20, ..TrainingConfig::default()
+        }, model.parameter_count() as usize).unwrap();
+        let progress = TrainingProgress {
+            optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
+            seed: 42, run_config_json: String::new(),
+        };
+        let metadata = CheckpointMetadata {
+            tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
+            dataset_manifest_sha256: dataset_hash.clone(),
+            code_revision: "test".into(), created_unix_seconds: 1,
+        };
+        super::super::save_checkpoint(
+            run_dir.join("model.ckpt"), &model, &optimizer, progress, metadata,
+        ).unwrap();
+        let manifest = TrainingRunManifest {
+            format_version: RUN_FORMAT_VERSION, status: "interrupted".into(),
+            max_steps: 20, seed: 42, dataset_manifest_sha256: dataset_hash,
+            train_corpus_sha256: train.sha256().unwrap(),
+            validation_corpus_sha256: validation.sha256().unwrap(),
+            test_corpus_sha256: test.sha256().unwrap(),
+            created_unix_seconds: 1,
+        };
+        write_run_manifest(&run_dir, &manifest).unwrap();
+        let runs = find_resumable_runs(&root).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].completed_steps, 0);
+        assert_eq!(runs[0].max_steps, 20);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn promotion_rejects_a_run_that_has_not_completed_evaluation() {
         let root = temp_dir();
         fs::create_dir_all(&root).unwrap();
