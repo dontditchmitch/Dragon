@@ -209,6 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn bounded_read_all_returns_exact_tokens_and_enforces_limit() {
+        let path = temp_path("read-all");
+        let expected: Vec<u32> = (0..257).collect();
+        write_token_corpus(&path, expected.iter().copied()).unwrap();
+        let corpus = TokenCorpus::open(&path).unwrap();
+        assert_eq!(corpus.read_all(257).unwrap(), expected);
+        assert!(corpus.read_all(256).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn rejects_truncated_or_malformed_corpus() {
         let path = temp_path("invalid");
         std::fs::write(&path, b"not-a-token-file").unwrap();
