@@ -2,7 +2,7 @@
 //! This module contains no pretrained weights or external model runtime.
 pub mod autograd;
 pub mod checkpoint;
-pub mod dataset;
+pub mod dataset;\npub mod dataset_prepare;
 pub mod model;
 pub mod model_config;
 pub mod tensor;
@@ -14,7 +14,7 @@ pub mod token_corpus;
 pub mod streaming_runner;
 
 pub use checkpoint::{load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata, RestoredTrainingState, TrainingProgress};
-pub use dataset::{count_splits, read_approved_conversations, split_for_source, ConversationExample, ConversationTurn, DatasetError, DatasetManifest, DatasetSource, DatasetSplit};
+pub use dataset_prepare::{prepare_approved_conversations, DatasetPreparationConfig, PreparationError, PreparedDataset};\npub use dataset::{count_splits, read_approved_conversations, split_for_source, ConversationExample, ConversationTurn, DatasetError, DatasetManifest, DatasetSource, DatasetSplit};
 pub use model::{DecoderModel, DecoderModelGradients, ModelError, TrainingStepResult, MAX_REFERENCE_MODEL_PARAMETERS};
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use tensor::{Tensor2D, TensorError};
