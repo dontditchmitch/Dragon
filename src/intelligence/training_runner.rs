@@ -216,7 +216,33 @@ pub fn evaluate_corpus(
     for _ in 0..max_batches {
         let Some(batch) = batches.next_batch() else { break };
         let logits = model.forward(&batch.inputs, 0)?;
-        let (loss, _) = cross_entropy_with_gradients(&logits, &batch.targets)?;
+        if logits.rows() != batch.targets.len()
+            || !logits.as_slice().iter().all(|value| value.is_finite())
+        {
+            return Err(TrainingError::ShapeMismatch.into());
+        }
+        // Validation needs only the scalar loss; avoid allocating a second
+        // logits-sized gradient tensor on memory-constrained CPU systems.
+        let vocabulary = logits.cols();
+        let mut batch_loss = 0.0_f64;
+        for (row, target) in batch.targets.iter().enumerate() {
+            let target_index = *target as usize;
+            if target_index >= vocabulary {
+                return Err(TrainingError::InvalidTarget {
+                    target: *target,
+                    vocabulary,
+                }.into());
+            }
+            let row_values = &logits.as_slice()[row * vocabulary..(row + 1) * vocabulary];
+            let maximum = row_values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let denominator = row_values.iter()
+                .map(|value| (f64::from(*value - maximum)).exp())
+                .sum::<f64>();
+            batch_loss += f64::from(maximum)
+                + denominator.ln()
+                - f64::from(row_values[target_index]);
+        }
+        let loss = (batch_loss / batch.targets.len() as f64) as f32;
         let count = batch.targets.len() as u64;
         weighted_loss += f64::from(loss) * count as f64;
         evaluated_tokens += count;
