@@ -612,8 +612,13 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     let verified_checkpoint = load_checkpoint(
         run_dir.join("model.ckpt"), &tokenizer_hash, &dataset_hash,
     ).map_err(|error| format!("candidate verification failed: {error}"))?;
-    for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
+    for file in ["tokenizer.json", "dataset-manifest.json"] {
         if !run_dir.join(file).is_file() { return Err(format!("candidate is missing {file}")); }
+    }
+    if !run_dir.join("model.ckpt").is_file()
+        && !run_dir.join("model.ckpt.bak").is_file()
+    {
+        return Err("candidate is missing both primary and backup checkpoints".into());
     }
     let parent = active_dir.parent().ok_or("active model directory has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
