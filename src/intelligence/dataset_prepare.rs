@@ -133,3 +133,52 @@ pub fn prepare_approved_conversations(
     let tokenizer_sha256 = sha256_bytes(&tokenizer_bytes);
     Ok(PreparedDataset { manifest, tokenizer_path, training_corpus_path, validation_corpus_path, test_corpus_path, tokenizer_sha256 })
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intelligence::{ConversationTurn, DatasetSplit};
+
+    fn example(id: &str, source: &str, approved: bool) -> ConversationExample {
+        ConversationExample {
+            id: id.into(), source_id: source.into(), approved_for_training: approved,
+            turns: vec![
+                ConversationTurn { role: "user".into(), content: "Explain local AI".into() },
+                ConversationTurn { role: "assistant".into(), content: "It runs on this device.".into() },
+            ],
+        }
+    }
+
+    #[test]
+    fn preparation_ignores_unapproved_examples_and_records_provenance() {
+        let examples = (0..500).map(|i| example(&format!("e{i}"), &format!("source{i}"), true)).collect::<Vec<_>>();
+        let train_source = examples.iter().find(|e| split_for_source(&e.source_id, 19) == DatasetSplit::Train).unwrap().source_id.clone();
+        let mut chosen = vec![example("approved", &train_source, true), example("private", "private-source", false)];
+        let root = std::env::temp_dir().join(format!("dragon-prepare-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let prepared = prepare_approved_conversations(&chosen, &DatasetPreparationConfig {
+            output_dir: root.clone(), split_seed: 19, vocabulary_size: 256,
+            minimum_pair_frequency: 2, language: "en".into(), license: "user-approved".into(),
+        }).unwrap();
+        assert_eq!(prepared.manifest.train_records, 1);
+        assert_eq!(prepared.manifest.sources.len(), 1);
+        assert_eq!(prepared.manifest.sources[0].records, 1);
+        assert!(TokenCorpusError::InvalidFormat("unused").to_string().contains("unused"));
+        let corpus = super::super::token_corpus::TokenCorpus::open(&prepared.training_corpus_path).unwrap();
+        assert!(corpus.token_count() > 0);
+        let _ = fs::remove_dir_all(root);
+        chosen.clear();
+    }
+
+    #[test]
+    fn preparation_rejects_unapproved_only_data() {
+        let root = std::env::temp_dir().join(format!("dragon-prepare-empty-{}", std::process::id()));
+        let result = prepare_approved_conversations(&[example("private", "private", false)], &DatasetPreparationConfig {
+            output_dir: root.clone(), split_seed: 1, vocabulary_size: 256,
+            minimum_pair_frequency: 2, language: "en".into(), license: "private".into(),
+        });
+        assert!(matches!(result, Err(PreparationError::Invalid(_))));
+        let _ = fs::remove_dir_all(root);
+    }
+}
