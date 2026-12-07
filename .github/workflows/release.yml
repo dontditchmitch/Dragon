@@ -82,7 +82,12 @@ jobs:
           New-Item -ItemType Directory -Force $bundle | Out-Null
           Copy-Item target/release/dragon.exe "dist/dragon-$env:VERSION-windows-x86_64.exe"
           Copy-Item target/release/dragon-updater.exe "dist/dragon-updater-windows-x86_64.exe"
-          Copy-Item target/release/dragon.exe, target/release/dragon-updater.exe, README.md, docs/UPDATER-BOOTSTRAP.md $bundle
+          Copy-Item -Path @(
+            "target/release/dragon.exe",
+            "target/release/dragon-updater.exe",
+            "README.md",
+            "docs/UPDATER-BOOTSTRAP.md"
+          ) -Destination $bundle
           Compress-Archive -Path "$bundle/*" -DestinationPath "dist/dragon-$env:VERSION-windows-x86_64-bootstrap.zip"
           Remove-Item -Recurse -Force dist/bootstrap
 
