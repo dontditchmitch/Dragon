@@ -8,12 +8,12 @@ Set these keys in `config/dragon.toml` after the release service has been provis
 
 ```toml
 auto_update_enabled = true
-update_manifest_url = "https://your-release-host.example/dragon/manifest.json"
+update_manifest_url = "https://github.com/OWNER/Dragon-Releases/releases/download/vX.Y.Z/manifest-windows-x86_64.json"
 update_public_key_hex = "<32-byte Ed25519 public key as 64 hex characters>"
 update_channel = "stable"
 ```
 
-The endpoint and public key must be provisioned by the release operator; Dragon does not ship a fabricated endpoint or trust key. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the user's explicit **Download, verify & restart** action.
+The manifest URL is platform-specific: use `manifest-windows-x86_64.json` on Windows or `manifest-linux-x86_64.json` on Linux. The public key is the contents of the `UPDATE-PUBLIC-KEY.txt` asset for that release. The source repository can remain private, but the release asset repository must be public because Dragon clients do not send GitHub credentials. See [the signed release publishing guide](RELEASE-PUBLISHING.md) for setup. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the user's explicit **Download, verify & restart** action.
 
 ## Signed release format
 
