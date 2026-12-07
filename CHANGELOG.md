@@ -1,4 +1,6 @@
 ## Unreleased
+- Add a dedicated Model Training page that explains Dragon's current training readiness and guided workflow from dataset selection through evaluation.
+- Document beginner-friendly hardware-aware presets, plain-language advanced settings, live monitoring, safe pause/resume/stop, checkpoint recovery, privacy safeguards, and explicit model promotion requirements.
 
 ## [0.2.9] - 2026-12-07
 - Add non-blocking background update discovery with six-hour polling when enabled, manual checks, channel/platform/minimum-version validation, and an in-app update status.
