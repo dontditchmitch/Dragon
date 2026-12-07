@@ -3,6 +3,7 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
+    intelligence::{prepare_dataset, DatasetPrepareRequest},
 };
 use eframe::egui;
 
@@ -21,6 +22,16 @@ pub struct DragonApp {
     update_status: UpdateStatus,
     status: String,
     page: Page,
+    dataset_name: String,
+    dataset_description: String,
+    dataset_license: String,
+    dataset_language: String,
+    dataset_collected_on: String,
+    dataset_source_paths: String,
+    dataset_output_dir: String,
+    dataset_contains_private: bool,
+    dataset_private_authorized: bool,
+    dataset_status: Option<String>,
 }
 
 impl DragonApp {
@@ -29,7 +40,18 @@ impl DragonApp {
         update_service: UpdateService) -> Self {
         Self { identity, hardware, node, database, settings,
             peer_security, assistant, update_service, update_status: UpdateStatus::Disabled,
-            status: "Core initialized".into(), page: Page::Overview }
+            status: "Core initialized".into(), page: Page::Overview,
+            dataset_name: "Dragon local corpus".into(),
+            dataset_description: String::new(),
+            dataset_license: String::new(),
+            dataset_language: "en".into(),
+            dataset_collected_on: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            dataset_source_paths: String::new(),
+            dataset_output_dir: String::new(),
+            dataset_contains_private: false,
+            dataset_private_authorized: false,
+            dataset_status: None,
+        }
     }
 
     fn updates_page(&mut self, ui: &mut egui::Ui) {
@@ -186,61 +208,107 @@ impl DragonApp {
         }
     }
 
-    /// Guided entry point for Dragon's native training workflow. The controls
-    /// intentionally describe the current implementation boundary; no training
-    /// action is offered until file streaming and dataset validation are wired in.
-    fn training_page(&self, ui: &mut egui::Ui) {
+    /// Dataset intake is active; model training and Assistant promotion remain
+    /// deliberately disabled until token streaming and evaluation are integrated.
+    fn training_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Dragon Model Training");
-        ui.label("Train Dragon's own language model locally. Training data and checkpoints stay on this device.");
+        ui.label("Prepare a local, provenance-tracked text corpus. Source data stays on this device.");
         ui.add_space(8.0);
 
         ui.group(|ui| {
             ui.horizontal(|ui| {
                 ui.heading("Current status");
-                ui.colored_label(egui::Color32::from_rgb(210, 165, 65), "Training setup in development");
+                ui.colored_label(egui::Color32::from_rgb(80, 170, 110), "Dataset preparation available");
             });
             ui.label("The native tokenizer, Transformer, optimizer, validation loop, and resumable checkpoints are implemented.");
-            ui.label("The next required piece is streaming dataset ingestion. The current trainer still expects token data in memory, so a full corpus training run is not available from this screen yet.");
-            ui.label("Dragon's Assistant remains separate and will not use random or untrained weights.");
+            ui.label("Dataset preparation is available below. End-to-end model training and Assistant inference are not yet connected.");
+            ui.label("Dragon's Assistant will not load random or untrained weights.");
         });
 
         ui.add_space(10.0);
-        ui.heading("Guided training workflow");
-        let stages = [
-            ("1. Choose training data", "Select local text files or a prepared dataset. Dragon will show source, license, language, size, and privacy details before use."),
-            ("2. Prepare and verify", "Dragon will filter malformed text, remove duplicates, create reproducible train/validation/test splits, and build a dataset manifest."),
-            ("3. Configure training", "Choose a recommended resource preset. Advanced settings will remain optional and explain learning rate, batch size, context length, and training steps."),
-            ("4. Train and monitor", "Start, pause, resume, or safely stop. Follow live loss, validation loss, tokens/second, memory use, elapsed time, and checkpoint status."),
-            ("5. Evaluate and promote", "Review held-out tests and sample outputs. A checkpoint will not become the Assistant's active model until it passes evaluation and you approve it."),
-        ];
-        for (title, description) in stages {
-            ui.group(|ui| {
-                ui.strong(title);
-                ui.label(description);
+        ui.heading("1. Import and prepare local text");
+        ui.label("Enter one or more UTF-8 text file paths. Separate multiple paths with a semicolon.");
+        ui.label("Each source file is limited to 256 MiB and each record to 1 MiB.");
+        ui.horizontal(|ui| {
+            ui.label("Dataset name");
+            ui.text_edit_singleline(&mut self.dataset_name);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Source description");
+            ui.text_edit_singleline(&mut self.dataset_description);
+        });
+        ui.horizontal(|ui| {
+            ui.label("License / terms");
+            ui.text_edit_singleline(&mut self.dataset_license);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Language");
+            ui.text_edit_singleline(&mut self.dataset_language);
+            ui.label("Collected on (YYYY-MM-DD)");
+            ui.text_edit_singleline(&mut self.dataset_collected_on);
+        });
+        ui.label("Source file paths");
+        ui.add(egui::TextEdit::multiline(&mut self.dataset_source_paths)
+            .desired_rows(3).desired_width(f32::INFINITY)
+            .hint_text(r#"C:\Datasets\corpus.txt; D:\Data\more-text.txt"#));
+        ui.label("Prepared dataset output directory");
+        ui.text_edit_singleline(&mut self.dataset_output_dir);
+        ui.checkbox(&mut self.dataset_contains_private, "This dataset contains private or personal data");
+        if self.dataset_contains_private {
+            ui.checkbox(&mut self.dataset_private_authorized,
+                "I have explicit authorization to use this private data for model training");
+        } else {
+            self.dataset_private_authorized = false;
+        }
+
+        let can_prepare = !self.dataset_name.trim().is_empty()
+            && !self.dataset_description.trim().is_empty()
+            && !self.dataset_license.trim().is_empty()
+            && !self.dataset_language.trim().is_empty()
+            && !self.dataset_source_paths.trim().is_empty()
+            && !self.dataset_output_dir.trim().is_empty()
+            && (!self.dataset_contains_private || self.dataset_private_authorized);
+        if ui.add_enabled(can_prepare, egui::Button::new("Prepare dataset and create manifest")).clicked() {
+            let source_files = self.dataset_source_paths.split(';')
+                .map(str::trim).filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from).collect::<Vec<_>>();
+            let request = DatasetPrepareRequest {
+                name: self.dataset_name.clone(),
+                source_description: self.dataset_description.clone(),
+                license: self.dataset_license.clone(),
+                language: self.dataset_language.clone(),
+                collected_on: self.dataset_collected_on.clone(),
+                contains_private_data: self.dataset_contains_private,
+                private_data_authorized: self.dataset_private_authorized,
+                source_files,
+                output_dir: self.dataset_output_dir.trim().into(),
+            };
+            self.dataset_status = Some(match prepare_dataset(&request) {
+                Ok(summary) => format!(
+                    "Prepared successfully: {} records kept, {} duplicates removed. Train: {}, validation: {}, test: {}. Manifest: {}",
+                    summary.records_kept, summary.duplicates_removed, summary.train_records,
+                    summary.validation_records, summary.test_records, summary.manifest_path.display()
+                ),
+                Err(error) => format!("Dataset preparation failed: {error}"),
             });
+        }
+        if let Some(status) = &self.dataset_status {
+            ui.add_space(6.0);
+            ui.label(status);
         }
 
         ui.add_space(10.0);
-        ui.heading("Resource-aware defaults");
-        ui.label(format!("Detected memory: {}", if self.hardware.total_memory_mb == 0 {
-            "not available".to_owned()
-        } else {
-            format!("{} MB", self.hardware.total_memory_mb)
-        }));
-        ui.label(format!("Available CPU threads: {}", self.hardware.logical_cpus));
-        ui.label("The first-run wizard will default to a conservative CPU profile, small batches, and bounded memory use. Larger settings will require an explicit choice.");
-        ui.label("Training can run on a more capable machine; the resulting model will be checked against the deployment machine's memory budget before activation.");
+        ui.heading("2. Training and model activation");
+        ui.label("Not enabled in this build. Prepared splits and the manifest are ready for the next integration stage, but the trainer still consumes in-memory token arrays.");
+        ui.label("Next: bounded tokenization and disk-backed batch streaming, followed by training controls, held-out evaluation, and explicit model promotion.");
 
         ui.add_space(10.0);
         ui.heading("Privacy and data safety");
-        ui.label("• No pretrained weights or remote inference services.");
-        ui.label("• No private conversations are used for training unless you explicitly approve selected examples.");
-        ui.label("• Raw datasets, tokenized data, and checkpoints stay outside the Git repository.");
-        ui.label("• Every run records dataset provenance, tokenizer fingerprint, model configuration, seed, and code revision.");
-        ui.label("• Checkpoints are saved with integrity checks so interrupted runs can resume safely.");
-
-        ui.add_space(8.0);
-        ui.label("Next implementation milestone: streaming local corpus ingestion and dataset preparation. Training controls will become active when that pipeline is connected and tested.");
+        ui.label("• Dragon never reads conversation history for training.");
+        ui.label("• Private datasets require an explicit authorization acknowledgement.");
+        ui.label("• Raw datasets and prepared splits remain at the paths you choose; they are not uploaded.");
+        ui.label("• Dataset provenance, source hashes, split hashes, and record counts are stored in dataset-manifest.json.");
+        ui.label("• Do not put raw datasets, prepared splits, or checkpoints inside the Git repository.");
     }
 
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
