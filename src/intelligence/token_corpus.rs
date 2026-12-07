@@ -75,7 +75,7 @@ impl TokenCorpus {
     pub fn path(&self) -> &Path { &self.path }
 
     /// Return the deterministic batch at a zero-based index in one corpus pass.
-    /// Only batch_size * sequence_length + batch_size tokens are read.
+    /// Only batch_size * sequence_length + 1 tokens are read.
     pub fn batch_at(
         &self,
         batch_index: u64,
@@ -93,7 +93,7 @@ impl TokenCorpus {
         }
         let start = batch_index.checked_mul(stride as u64)
             .ok_or(TokenCorpusError::InvalidBatch("batch offset overflow"))?;
-        let read_count = stride.checked_add(batch_size)
+        let read_count = stride.checked_add(1)
             .ok_or(TokenCorpusError::InvalidBatch("read size overflow"))?;
         let byte_offset = HEADER_BYTES.checked_add(start.checked_mul(4)
             .ok_or(TokenCorpusError::InvalidBatch("byte offset overflow"))?)
