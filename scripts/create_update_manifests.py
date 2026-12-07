@@ -22,7 +22,8 @@ VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}$")
 def parse_version(value: str) -> tuple[int, ...]:
     if not VERSION_RE.fullmatch(value):
         raise ValueError(f"version must be numeric dot-separated components: {value!r}")
-    return tuple(int(part) for part in value.split("."))
+    parts = [int(part) for part in value.split(".")]
+    return tuple(parts + [0] * (4 - len(parts)))
 
 
 def sha256_file(path: Path) -> str:
