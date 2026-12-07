@@ -26,6 +26,11 @@ def parse_version(value: str) -> tuple[int, ...]:
     return tuple(parts + [0] * (4 - len(parts)))
 
 
+def validate_version_policy(version: str, minimum_supported_version: str) -> None:
+    if parse_version(minimum_supported_version) >= parse_version(version):
+        raise ValueError("minimum supported version must be older than the release version")
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -82,8 +87,10 @@ def main() -> int:
 
     if args.tag != f"v{args.version}":
         parser.error(f"release tag {args.tag!r} must match Cargo version v{args.version}")
-    if parse_version(args.minimum_supported_version) > parse_version(args.version):
-        parser.error("minimum supported version cannot be newer than this release")
+    try:
+        validate_version_policy(args.version, args.minimum_supported_version)
+    except ValueError as error:
+        parser.error(str(error))
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
         parser.error("repository must be in owner/name form")
 
