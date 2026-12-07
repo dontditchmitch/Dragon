@@ -266,9 +266,32 @@ fn read_f32_values(
     Ok(values)
 }
 
-/// Restore only when the tokenizer and dataset manifest match the saved run.
+/// Restore the primary checkpoint, falling back to its previous backup if needed.
 pub fn load_checkpoint(
     path: impl AsRef<Path>,
+    tokenizer_hash: &str,
+    dataset_hash: &str,
+) -> Result<RestoredTrainingState, String> {
+    let path = path.as_ref();
+    match load_checkpoint_file(path, tokenizer_hash, dataset_hash) {
+        Ok(restored) => Ok(restored),
+        Err(primary_error) => {
+            let backup = sibling(path, ".bak");
+            if !backup.exists() {
+                return Err(primary_error);
+            }
+            load_checkpoint_file(&backup, tokenizer_hash, dataset_hash).map_err(|backup_error| {
+                format!(
+                    "primary checkpoint failed ({primary_error}); backup also failed ({backup_error})"
+                )
+            })
+        }
+    }
+}
+
+/// Restore a specific checkpoint file after verifying its integrity and compatibility.
+fn load_checkpoint_file(
+    path: &Path,
     tokenizer_hash: &str,
     dataset_hash: &str,
 ) -> Result<RestoredTrainingState, String> {
@@ -457,7 +480,9 @@ mod tests {
         save_checkpoint(&path, &model, &optimizer, progress, metadata).unwrap();
         let backup = sibling(&path, ".bak");
         assert!(backup.exists());
-        assert!(load_checkpoint(&backup, &tokenizer_hash, &dataset_hash).is_ok());
+        fs::write(&path, b"damaged primary checkpoint").unwrap();
+        let recovered = load_checkpoint(&path, &tokenizer_hash, &dataset_hash).unwrap();
+        assert_eq!(recovered.model.checkpoint_parameters(), model.checkpoint_parameters());
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(backup);
     }
