@@ -129,6 +129,21 @@ pub fn validate_target(release: &SignedRelease) -> Result<()> {
 }
 pub fn current_target() -> String { format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH) }
 
+/// Compare numeric dot-separated release versions without lexical ordering.
+pub fn is_newer_version(candidate: &str, current: &str) -> Result<bool> {
+    fn parts(value: &str) -> Result<Vec<u64>> {
+        let core = value.trim().trim_start_matches('v').split('-').next().unwrap_or("");
+        anyhow::ensure!(!core.is_empty(), "version is empty");
+        let mut values: Vec<u64> = core.split('.')
+            .map(str::parse::<u64>)
+            .collect::<std::result::Result<_, _>>()
+            .context("update versions must use numeric dot-separated components")?;
+        while values.len() < 4 { values.push(0); }
+        Ok(values)
+    }
+    Ok(parts(candidate)? > parts(current)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
