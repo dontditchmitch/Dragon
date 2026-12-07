@@ -707,6 +707,7 @@ mod tests {
             max_steps: 10, seed: 42, dataset_manifest_sha256: "a".repeat(64),
             train_corpus_sha256: "b".repeat(64), validation_corpus_sha256: "c".repeat(64),
             test_corpus_sha256: "d".repeat(64), created_unix_seconds: 1,
+            validation_loss: None, test_loss: None,
         };
         write_run_manifest(&root, &manifest).unwrap();
         assert!(promote_candidate(&root, root.join("active")).unwrap_err().contains("fully evaluated"));
