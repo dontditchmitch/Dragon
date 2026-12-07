@@ -34,6 +34,23 @@ const TRAINING_SEQUENCE_LENGTH: usize = 64;
 const CHECKPOINT_INTERVAL: u64 = 10;
 const RUN_FORMAT_VERSION: u32 = 1;
 
+#[derive(Serialize)]
+struct TrainingRunIdentity {
+    batch_size: usize,
+    sequence_length: usize,
+    validation_interval: u64,
+    max_validation_batches: usize,
+}
+
+fn expected_training_run_identity() -> Result<String, String> {
+    serde_json::to_string(&TrainingRunIdentity {
+        batch_size: 1,
+        sequence_length: TRAINING_SEQUENCE_LENGTH,
+        validation_interval: 0,
+        max_validation_batches: 0,
+    }).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Debug)]
 pub struct TrainingJobConfig {
     pub dataset_dir: PathBuf,
@@ -197,8 +214,7 @@ fn prepare_new_run(config: &TrainingJobConfig) -> Result<PathBuf, String> {
 
     let train = TokenCorpus::open(run_dir.join("train.tokens")).map_err(|e| e.to_string())?;
     let validation = TokenCorpus::open(run_dir.join("validation.tokens")).map_err(|e| e.to_string())?;
-    let test = TokenCorpus::open(run_dir.join("test.tokens")).map_err(|e| e.to_string())?;
-    let run_manifest = TrainingRunManifest {
+    let test = TokenCorpus::open(run_dir.join("test.tokens")).map_err(|e| e.to_string())?;    let run_manifest = TrainingRunManifest {
         format_version: RUN_FORMAT_VERSION,
         status: "prepared".into(),
         max_steps: config.max_steps,
@@ -274,8 +290,7 @@ fn train_and_evaluate(
         {
             return Err("checkpoint training configuration does not match the saved run manifest".into());
         }
-        let expected_run_identity = serde_json::to_string(&(1_usize, TRAINING_SEQUENCE_LENGTH, 0_u64, 0_usize))
-            .map_err(|error| error.to_string())?;
+        let expected_run_identity = expected_training_run_identity()?;
         if (!restored.progress.run_config_json.is_empty()
             && restored.progress.run_config_json != expected_run_identity)
             || (restored.progress.optimizer_step > 0 && restored.progress.run_config_json.is_empty())
@@ -397,8 +412,7 @@ fn train_and_evaluate(
 
     let _ = events.send(TrainingEvent::Preparing("Evaluating held-out validation and test splits…".into()));
     let validation_tokens = validation_corpus.read_all(MAX_EVAL_TOKENS)
-        .map_err(|error| format!("could not read validation corpus: {error}"))?;
-    let test_tokens = test_corpus.read_all(MAX_EVAL_TOKENS)
+        .map_err(|error| format!("could not read validation corpus: {error}"))?;    let test_tokens = test_corpus.read_all(MAX_EVAL_TOKENS)
         .map_err(|error| format!("could not read test corpus: {error}"))?;
     let validation_loss = evaluate_corpus(
         &model, &validation_tokens, 1, TRAINING_SEQUENCE_LENGTH, 32,
@@ -465,7 +479,7 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
             ..TrainingConfig::default()
         };
         let model_config = restored.model.config();
-        let expected_identity = serde_json::to_string(&(1_usize, TRAINING_SEQUENCE_LENGTH, 0_u64, 0_usize)).ok();
+        let expected_identity = expected_training_run_identity().ok();
         if restored.progress.seed != manifest.seed
             || restored.optimizer.config() != &expected_optimizer_config
             || restored.progress.optimizer_step > manifest.max_steps
@@ -589,21 +603,41 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     {
         return Err("only a fully evaluated training run with persisted finite validation/test metrics can be promoted".into());
     }
-    super::NativeLanguageModel::load(run_dir)
-        .map_err(|error| format!("candidate verification failed: {error:#}"))?;
+    let tokenizer_bytes = read_limited(&run_dir.join("tokenizer.json"), 4 * 1024 * 1024)?;
+    let tokenizer: Tokenizer = serde_json::from_slice(&tokenizer_bytes)
+        .map_err(|error| format!("candidate tokenizer is invalid: {error}"))?;
+    let tokenizer_hash = tokenizer_fingerprint(&tokenizer)?;
+    let dataset_bytes = read_limited(&run_dir.join("dataset-manifest.json"), 4 * 1024 * 1024)?;
+    let dataset_hash = hex::encode(Sha256::digest(&dataset_bytes));
+    let verified_checkpoint = load_checkpoint(
+        run_dir.join("model.ckpt"), &tokenizer_hash, &dataset_hash,
+    ).map_err(|error| format!("candidate verification failed: {error}"))?;
     for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
         if !run_dir.join(file).is_file() { return Err(format!("candidate is missing {file}")); }
     }
     let parent = active_dir.parent().ok_or("active model directory has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));
-    fs::create_dir(&staging).map_err(|e| e.to_string())?;
-    for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
+    let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));    fs::create_dir(&staging).map_err(|e| e.to_string())?;
+    for file in ["tokenizer.json", "dataset-manifest.json"] {
         if let Err(error) = fs::copy(run_dir.join(file), staging.join(file)) {
             let _ = fs::remove_dir_all(&staging);
             return Err(error.to_string());
         }
+    }
+    if let Err(error) = super::save_checkpoint(
+        staging.join("model.ckpt"),
+        &verified_checkpoint.model,
+        &verified_checkpoint.optimizer,
+        verified_checkpoint.progress.clone(),
+        verified_checkpoint.metadata.clone(),
+    ) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("could not stage verified candidate checkpoint: {error}"));
+    }
+    if let Err(error) = super::NativeLanguageModel::load(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("staged candidate verification failed: {error:#}"));
     }
     let backup = if active_dir.exists() {
         let backup = parent.join(format!("active.backup-{nonce}"));
