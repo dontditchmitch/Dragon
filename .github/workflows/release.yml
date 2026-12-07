@@ -147,12 +147,12 @@ jobs:
         shell: bash
         run: |
           VERSION="${RELEASE_TAG#v}"
-          python scripts/create_update_manifests.py \\
-            --version "$VERSION" \\
-            --channel "$RELEASE_CHANNEL" \\
-            --minimum-supported-version "$MINIMUM_SUPPORTED_VERSION" \\
-            --tag "$RELEASE_TAG" \\
-            --repository "$PUBLIC_RELEASE_REPOSITORY" \\
+          python scripts/create_update_manifests.py \
+            --version "$VERSION" \
+            --channel "$RELEASE_CHANNEL" \
+            --minimum-supported-version "$MINIMUM_SUPPORTED_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --repository "$PUBLIC_RELEASE_REPOSITORY" \
             --dist dist
 
       - name: Publish release assets to the public release repository
