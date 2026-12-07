@@ -1,5 +1,8 @@
 //! Reference Transformer primitives built on Dragon's small CPU tensor core.
-use super::{Tensor2D, TensorError};
+use super::{
+    autograd::{causal_self_attention_backward, matmul_backward, rms_norm_scaled_backward, swiglu_backward},
+    Tensor2D, TensorError,
+};
 
 const ROPE_BASE: f32 = 10_000.0;
 
@@ -148,6 +151,24 @@ pub struct TransformerBlockWeights {
     pub num_heads: usize,
 }
 
+/// Gradients for every trainable parameter in one decoder block.
+#[derive(Clone, Debug)]
+pub struct TransformerBlockGradients {
+    pub attention_norm: Vec<f32>,
+    pub query: Tensor2D,
+    pub key: Tensor2D,
+    pub value: Tensor2D,
+    pub attention_output: Tensor2D,
+    pub feed_forward_norm: Vec<f32>,
+    pub gate: Tensor2D,
+    pub up: Tensor2D,
+    pub down: Tensor2D,
+}
+
+fn add_gradient(left: &Tensor2D, right: &Tensor2D) -> Result<Tensor2D, TensorError> {
+    left.add(right)
+}
+
 impl TransformerBlockWeights {
     /// Deterministic reference initializer for tests and early experiments.
     /// It is reproducible, but is not claimed to be a production initializer.
@@ -208,6 +229,76 @@ impl TransformerBlockWeights {
         let feed_forward = swiglu(&normalized, &self.gate, &self.up, &self.down)?;
         residual.add(&feed_forward)
     }
+
+    /// Backpropagate through this complete pre-norm decoder block.
+    ///
+    /// Returns the gradient with respect to the block input and gradients for
+    /// every trainable block parameter. Residual paths are accumulated explicitly.
+    pub fn backward(
+        &self,
+        input: &Tensor2D,
+        position_offset: usize,
+        output_gradient: &Tensor2D,
+    ) -> Result<(Tensor2D, TransformerBlockGradients), TensorError> {
+        let output = self.forward(input, position_offset)?;
+        if output.rows() != output_gradient.rows() || output.cols() != output_gradient.cols() {
+            return Err(TensorError::ShapeMismatch {
+                left: (output.rows(), output.cols()),
+                right: (output_gradient.rows(), output_gradient.cols()),
+            });
+        }
+
+        // Recompute forward intermediates. This trades memory for compute and
+        // keeps the reference implementation simple before activation caching.
+        let attention_normalized = rms_norm_scaled(input, &self.attention_norm, 1e-5)?;
+        let query = attention_normalized.matmul(&self.query)?;
+        let key = attention_normalized.matmul(&self.key)?;
+        let value = attention_normalized.matmul(&self.value)?;
+        let attended = causal_self_attention(&query, &key, &value, self.num_heads, position_offset)?;
+        let projected = attended.matmul(&self.attention_output)?;
+        let residual = input.add(&projected)?;
+        let feed_forward_normalized = rms_norm_scaled(&residual, &self.feed_forward_norm, 1e-5)?;
+
+        // Second residual branch: residual + SwiGLU(feed_forward_normalized).
+        let (d_feed_forward_normalized, d_gate, d_up, d_down) = swiglu_backward(
+            &feed_forward_normalized, &self.gate, &self.up, &self.down, output_gradient,
+        )?;
+        let (d_residual_from_norm, d_feed_forward_norm) = rms_norm_scaled_backward(
+            &residual, &self.feed_forward_norm, 1e-5, &d_feed_forward_normalized,
+        )?;
+        let d_residual = add_gradient(output_gradient, &d_residual_from_norm)?;
+
+        // First residual branch: residual = input + attention(attn_norm(input)).
+        let (d_attended, d_attention_output) =
+            matmul_backward(&attended, &self.attention_output, &d_residual)?;
+        let (d_query, d_key, d_value) = causal_self_attention_backward(
+            &query, &key, &value, self.num_heads, position_offset, &d_attended,
+        )?;
+        let (d_norm_from_query, d_query_weight) =
+            matmul_backward(&attention_normalized, &self.query, &d_query)?;
+        let (d_norm_from_key, d_key_weight) =
+            matmul_backward(&attention_normalized, &self.key, &d_key)?;
+        let (d_norm_from_value, d_value_weight) =
+            matmul_backward(&attention_normalized, &self.value, &d_value)?;
+        let d_norm_qk = add_gradient(&d_norm_from_query, &d_norm_from_key)?;
+        let d_norm_qkv = add_gradient(&d_norm_qk, &d_norm_from_value)?;
+        let (d_input_from_norm, d_attention_norm) = rms_norm_scaled_backward(
+            input, &self.attention_norm, 1e-5, &d_norm_qkv,
+        )?;
+        let d_input = add_gradient(&d_residual, &d_input_from_norm)?;
+
+        Ok((d_input, TransformerBlockGradients {
+            attention_norm: d_attention_norm,
+            query: d_query_weight,
+            key: d_key_weight,
+            value: d_value_weight,
+            attention_output: d_attention_output,
+            feed_forward_norm: d_feed_forward_norm,
+            gate: d_gate,
+            up: d_up,
+            down: d_down,
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +333,46 @@ mod tests {
         assert_eq!(first, second);
         assert!(first.as_slice().iter().all(|v| v.is_finite()));
         assert_eq!((first.rows(), first.cols()), (3, 8));
+    }
+
+    #[test]
+    fn complete_block_backward_matches_finite_differences() {
+        fn objective(weights: &TransformerBlockWeights, input: &Tensor2D, upstream: &Tensor2D) -> f32 {
+            let output = weights.forward(input, 1).unwrap();
+            output.as_slice().iter().zip(upstream.as_slice()).map(|(a,b)| a*b).sum()
+        }
+        fn numerical<F: Fn(f32) -> f32>(value: f32, f: F) -> f32 {
+            let epsilon = 1e-3;
+            (f(value + epsilon) - f(value - epsilon)) / (2.0 * epsilon)
+        }
+
+        let weights = TransformerBlockWeights::deterministic(4, 6, 2, 91).unwrap();
+        let input_values = vec![0.2, -0.3, 0.5, 0.7, -0.1, 0.4, 0.8, -0.2];
+        let input = Tensor2D::from_vec(2, 4, input_values.clone()).unwrap();
+        let upstream = Tensor2D::from_vec(2, 4, vec![
+            0.3, -0.2, 0.5, 0.1, -0.4, 0.2, 0.1, 0.6,
+        ]).unwrap();
+        let (input_gradient, gradients) = weights.backward(&input, 1, &upstream).unwrap();
+
+        let weight_value = weights.query.get(0, 0).unwrap();
+        let numeric_weight = numerical(weight_value, |candidate| {
+            let mut changed = weights.clone();
+            changed.query.set(0, 0, candidate);
+            objective(&changed, &input, &upstream)
+        });
+        assert!((numeric_weight - gradients.query.get(0, 0).unwrap()).abs() < 1e-3);
+
+        let input_value = input_values[2];
+        let numeric_input = numerical(input_value, |candidate| {
+            let mut changed = input_values.clone();
+            changed[2] = candidate;
+            let changed = Tensor2D::from_vec(2, 4, changed).unwrap();
+            objective(&weights, &changed, &upstream)
+        });
+        assert!((numeric_input - input_gradient.as_slice()[2]).abs() < 1e-3);
+        assert!(input_gradient.as_slice().iter().all(|value| value.is_finite()));
+        assert!(gradients.query.as_slice().iter().all(|value| value.is_finite()));
+        assert!(gradients.down.as_slice().iter().all(|value| value.is_finite()));
     }
 
     #[test]
