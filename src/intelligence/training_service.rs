@@ -56,14 +56,20 @@ struct TrainingRunManifest {
     validation_corpus_sha256: String,
     test_corpus_sha256: String,
     created_unix_seconds: u64,
+    #[serde(default)]
+    validation_loss: Option<f32>,
+    #[serde(default)]
+    test_loss: Option<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TrainingRunInfo {
     pub run_dir: PathBuf,
     pub status: String,
     pub completed_steps: u64,
     pub max_steps: u64,
+    pub validation_loss: Option<f32>,
+    pub test_loss: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -202,6 +208,8 @@ fn prepare_new_run(config: &TrainingJobConfig) -> Result<PathBuf, String> {
         validation_corpus_sha256: validation.sha256().map_err(|e| e.to_string())?,
         test_corpus_sha256: test.sha256().map_err(|e| e.to_string())?,
         created_unix_seconds: stamp,
+        validation_loss: None,
+        test_loss: None,
     };
     write_run_manifest(&run_dir, &run_manifest)?;
     Ok(run_dir)
@@ -401,7 +409,7 @@ fn train_and_evaluate(
     if !validation_loss.is_finite() || !test_loss.is_finite() {
         return Err("evaluation produced a non-finite loss; candidate cannot be promoted".into());
     }
-    update_run_status(run_dir, "evaluated")?;
+    update_run_evaluation(run_dir, validation_loss, test_loss)?;
     let _ = events.send(TrainingEvent::CandidateReady {
         run_dir: run_dir.to_path_buf(),
         steps: progress.optimizer_step,
@@ -423,9 +431,9 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
         if !entry.file_type().map_err(|e| e.to_string())?.is_dir() { continue; }
         let run_dir = entry.path();
         let Ok(manifest) = read_run_manifest(&run_dir) else { continue };
-        if manifest.format_version != RUN_FORMAT_VERSION || manifest.status == "evaluated" { continue; }
+        if manifest.format_version != RUN_FORMAT_VERSION { continue; }
         let checkpoint = run_dir.join("model.ckpt");
-        if !checkpoint.is_file() && !checkpoint.with_file_name("model.ckpt.bak").is_file() { continue; }
+        if manifest.status != "evaluated" && !checkpoint.is_file() && !checkpoint.with_file_name("model.ckpt.bak").is_file() { continue; }
         let Ok(train) = TokenCorpus::open(run_dir.join("train.tokens")) else { continue };
         let Ok(validation) = TokenCorpus::open(run_dir.join("validation.tokens")) else { continue };
         let Ok(test) = TokenCorpus::open(run_dir.join("test.tokens")) else { continue };
@@ -476,6 +484,8 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
             status: manifest.status,
             completed_steps: restored.progress.optimizer_step,
             max_steps: manifest.max_steps,
+            validation_loss: manifest.validation_loss,
+            test_loss: manifest.test_loss,
         });
     }
     runs.sort_by(|a,b| b.run_dir.cmp(&a.run_dir));
@@ -505,6 +515,17 @@ fn write_run_manifest(run_dir: &Path, manifest: &TrainingRunManifest) -> Result<
 fn update_run_status(run_dir: &Path, status: &str) -> Result<(), String> {
     let mut manifest = read_run_manifest(run_dir)?;
     manifest.status = status.to_owned();
+    write_run_manifest(run_dir, &manifest)
+}
+
+fn update_run_evaluation(run_dir: &Path, validation_loss: f32, test_loss: f32) -> Result<(), String> {
+    if !validation_loss.is_finite() || !test_loss.is_finite() {
+        return Err("evaluation metrics must be finite before a candidate is marked complete".into());
+    }
+    let mut manifest = read_run_manifest(run_dir)?;
+    manifest.validation_loss = Some(validation_loss);
+    manifest.test_loss = Some(test_loss);
+    manifest.status = "evaluated".into();
     write_run_manifest(run_dir, &manifest)
 }
 
@@ -616,6 +637,7 @@ mod tests {
             max_steps: 50, seed: 42, dataset_manifest_sha256: "a".repeat(64),
             train_corpus_sha256: "b".repeat(64), validation_corpus_sha256: "c".repeat(64),
             test_corpus_sha256: "d".repeat(64), created_unix_seconds: 1,
+            validation_loss: None, test_loss: None,
         };
         write_run_manifest(&root, &manifest).unwrap();
         update_run_status(&root, "interrupted").unwrap();
@@ -666,7 +688,7 @@ mod tests {
             train_corpus_sha256: train.sha256().unwrap(),
             validation_corpus_sha256: validation.sha256().unwrap(),
             test_corpus_sha256: test.sha256().unwrap(),
-            created_unix_seconds: 1,
+            created_unix_seconds: 1, validation_loss: None, test_loss: None,
         };
         write_run_manifest(&run_dir, &manifest).unwrap();
         let runs = find_resumable_runs(&root).unwrap();
