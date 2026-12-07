@@ -291,6 +291,8 @@ fn encode_text(tokenizer: &Tokenizer, text: &str) -> Result<Vec<u32>, String> {
 pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>) -> Result<Option<PathBuf>, String> {
     let run_dir = run_dir.as_ref();
     let active_dir = active_dir.as_ref();
+    super::NativeLanguageModel::load(run_dir)
+        .map_err(|error| format!("candidate verification failed: {error:#}"))?;
     for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
         let path = run_dir.join(file);
         if !path.is_file() {
@@ -300,7 +302,7 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     let parent = active_dir.parent().ok_or("active model directory has no parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)
-        .unwrap_or_default().as_secs();
+        .unwrap_or_default().as_nanos();
     let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));
     fs::create_dir(&staging).map_err(|error| error.to_string())?;
     for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
@@ -347,20 +349,41 @@ mod tests {
     }
 
     #[test]
-    fn promotion_preserves_previous_active_artifact_set() {
+    fn promotion_verifies_candidate_and_preserves_previous_active_artifact_set() {
+        use super::super::{save_checkpoint, tokenizer_fingerprint, CheckpointMetadata, ModelConfig};
+        use sha2::{Digest, Sha256};
         let root = temp_dir();
         let run = root.join("run");
         let active = root.join("models").join("active");
         fs::create_dir_all(&run).unwrap();
-        for name in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
-            fs::write(run.join(name), name).unwrap();
-        }
+        let tokenizer = Tokenizer::train(["Dragon local model"], 256, 2).unwrap();
+        fs::write(run.join("tokenizer.json"), serde_json::to_vec(&tokenizer).unwrap()).unwrap();
+        let manifest = br#"{"dataset":"fixture","version":1}"#;
+        fs::write(run.join("dataset-manifest.json"), manifest).unwrap();
+        let model = DecoderModel::new(ModelConfig {
+            vocab_size: tokenizer.vocabulary_size(), context_length: 8,
+            hidden_size: 8, num_layers: 1, num_attention_heads: 2,
+            intermediate_size: 16,
+        }, 9).unwrap();
+        let optimizer = AdamW::new(TrainingConfig {
+            warmup_steps: 0, total_steps: 2, ..TrainingConfig::default()
+        }, model.parameter_count() as usize).unwrap();
+        let progress = TrainingProgress {
+            optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
+            seed: 9, run_config_json: "{}".into(),
+        };
+        let metadata = CheckpointMetadata {
+            tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
+            dataset_manifest_sha256: hex::encode(Sha256::digest(manifest)),
+            code_revision: "test".into(), created_unix_seconds: 1,
+        };
+        save_checkpoint(run.join("model.ckpt"), &model, &optimizer, progress, metadata).unwrap();
         fs::create_dir_all(&active).unwrap();
         fs::write(active.join("old-model"), b"keep").unwrap();
         let backup = promote_candidate(&run, &active).unwrap().unwrap();
         assert!(backup.join("old-model").is_file());
         assert!(active.join("model.ckpt").is_file());
+        assert!(super::super::NativeLanguageModel::load(&active).is_ok());
         assert!(!active.join("old-model").exists());
         fs::remove_dir_all(root).unwrap();
-    }
-}
+    }}
