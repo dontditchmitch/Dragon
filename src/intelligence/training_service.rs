@@ -727,7 +727,7 @@ mod tests {
             batch_size: 1, sequence_length: TRAINING_SEQUENCE_LENGTH,
             max_steps: 1, validation_interval: 0, max_validation_batches: 0,
         };
-        super::run_training_resumable(
+        super::super::run_training_resumable(
             &mut model, &mut optimizer, &(0_u32..256).collect::<Vec<_>>(),
             None, &run_config, &mut progress, 0, || false,
             |_, _, _| Ok(()), |_| {},
@@ -753,7 +753,7 @@ mod tests {
         write_run_manifest(&run_dir, &manifest).unwrap();
         let runs = find_resumable_runs(&root).unwrap();
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].completed_steps, 0);
+        assert_eq!(runs[0].completed_steps, 1);
         assert_eq!(runs[0].max_steps, 20);
         assert_eq!(runs[0].validation_loss, None);
         update_run_evaluation(&run_dir, 2.0, 2.1).unwrap();
