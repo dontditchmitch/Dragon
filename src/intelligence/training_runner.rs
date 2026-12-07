@@ -5,9 +5,11 @@
 //! corpus is rejected instead of silently producing zero updates.
 
 use super::{
+    checkpoint::TrainingProgress,
     model::{DecoderModel, ModelError},
-    training::{TokenBatcher, TrainingError},
+    training::{AdamW, TokenBatcher, TrainingError},
 };
+use serde::Serialize;
 use std::{fmt, time::Instant};
 
 /// Errors from a corpus run, preserving model failures separately from
@@ -16,6 +18,7 @@ use std::{fmt, time::Instant};
 pub enum TrainingRunError {
     Training(TrainingError),
     Model(ModelError),
+    Checkpoint(String),
 }
 
 impl fmt::Display for TrainingRunError {
@@ -23,6 +26,7 @@ impl fmt::Display for TrainingRunError {
         match self {
             Self::Training(error) => write!(f, "training runner failed: {error}"),
             Self::Model(error) => write!(f, "model training/evaluation failed: {error}"),
+            Self::Checkpoint(error) => write!(f, "checkpoint callback failed: {error}"),
         }
     }
 }
@@ -35,7 +39,7 @@ impl From<ModelError> for TrainingRunError {
 }
 
 /// Bounds each training/evaluation allocation and controls the run length.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TrainingRunConfig {
     pub batch_size: usize,
     pub sequence_length: usize,
@@ -96,101 +100,188 @@ pub struct TrainingRunSummary {
     pub final_validation_loss: Option<f32>,
     pub elapsed_seconds: f64,
     pub tokens_per_second: f64,
+    pub stopped_early: bool,
 }
 
-/// Run deterministic sequential next-token training for at most max_steps.
-///
-/// When the end of the supplied corpus is reached, the runner begins another
-/// deterministic pass from its start. The caller owns corpus loading/splitting
-/// and must supply a genuinely held-out validation slice.
+/// Stable run identity excludes max_steps so an interrupted run can be resumed
+/// with a different number of additional steps while preserving batch semantics.
+#[derive(Serialize)]
+struct TrainingRunIdentity {
+    batch_size: usize,
+    sequence_length: usize,
+    validation_interval: u64,
+    max_validation_batches: usize,
+}
+
+/// Run a fresh deterministic training segment using the legacy convenience API.
 pub fn run_training<F>(
     model: &mut DecoderModel,
-    optimizer: &mut super::training::AdamW,
+    optimizer: &mut AdamW,
     training_tokens: &[u32],
     validation_tokens: Option<&[u32]>,
     config: &TrainingRunConfig,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<TrainingRunSummary, TrainingRunError>
 where
     F: FnMut(&TrainingMetrics),
 {
+    let mut progress = TrainingProgress {
+        optimizer_step: optimizer.state().step,
+        tokens_processed: 0,
+        next_batch_index: 0,
+        seed: 0,
+        run_config_json: String::new(),
+    };
+    run_training_resumable(
+        model, optimizer, training_tokens, validation_tokens, config, &mut progress,
+        0, || false, |_, _, _| Ok(()), on_progress,
+    )
+}
+
+/// Train from a persisted progress cursor. max_steps is the number of additional
+/// updates for this invocation. A stop request is honored between optimizer
+/// steps; checkpoint callbacks run periodically and once more before return.
+///
+/// The caller can wire the callback directly to save_checkpoint. The progress
+/// object is advanced only after a successful model/optimizer update.
+pub fn run_training_resumable<F, S, C>(
+    model: &mut DecoderModel,
+    optimizer: &mut AdamW,
+    training_tokens: &[u32],
+    validation_tokens: Option<&[u32]>,
+    config: &TrainingRunConfig,
+    progress: &mut TrainingProgress,
+    checkpoint_interval: u64,
+    mut should_stop: S,
+    mut on_checkpoint: C,
+    mut on_progress: F,
+) -> Result<TrainingRunSummary, TrainingRunError>
+where
+    F: FnMut(&TrainingMetrics),
+    S: FnMut() -> bool,
+    C: FnMut(&DecoderModel, &AdamW, &TrainingProgress) -> Result<(), String>,
+{
     config.validate(model.config().context_length)?;
-    let stride = config.batch_size * config.sequence_length;
+    if progress.optimizer_step != optimizer.state().step {
+        return Err(TrainingError::InvalidConfig(
+            "checkpoint progress does not match optimizer step",
+        ).into());
+    }
+
+    let identity = serde_json::to_string(&TrainingRunIdentity {
+        batch_size: config.batch_size,
+        sequence_length: config.sequence_length,
+        validation_interval: config.validation_interval,
+        max_validation_batches: config.max_validation_batches,
+    }).map_err(|error| TrainingRunError::Checkpoint(error.to_string()))?;
+    if progress.run_config_json.is_empty() {
+        progress.run_config_json = identity;
+    } else if progress.run_config_json != identity {
+        return Err(TrainingError::InvalidConfig(
+            "resume configuration does not match checkpoint",
+        ).into());
+    }
+
+    let stride = config.batch_size.checked_mul(config.sequence_length)
+        .ok_or(TrainingError::InvalidConfig("training batch size overflow"))?;
+    // Validate that at least one complete batch exists before entering the loop.
+    let _ = TokenBatcher::new(training_tokens, config.batch_size, config.sequence_length)?;
+    let batches_per_pass = (training_tokens.len() - 1) / stride;
+    let initial_tokens_processed = progress.tokens_processed;
     let mut steps_completed = 0_u64;
-    let mut tokens_processed = 0_u64;
     let mut final_training_loss = f32::NAN;
     let mut final_validation_loss = None;
+    let mut stopped_early = false;
+    let mut last_checkpoint_step = None;
     let started = Instant::now();
 
     while steps_completed < config.max_steps {
-        let mut batches = TokenBatcher::new(
+        if should_stop() {
+            stopped_early = true;
+            break;
+        }
+
+        let local_batch_index = (progress.next_batch_index % batches_per_pass as u64) as usize;
+        let mut batches = TokenBatcher::at_batch(
             training_tokens,
             config.batch_size,
             config.sequence_length,
+            local_batch_index,
         )?;
-        let mut made_progress = false;
+        let batch = batches.next_batch().ok_or(TrainingError::InvalidConfig(
+            "resume cursor does not point to a complete batch",
+        ))?;
 
-        while steps_completed < config.max_steps {
-            let Some(batch) = batches.next_batch() else { break };
-            let result = model.train_step(&batch.inputs, &batch.targets, 0, optimizer)?;
-            steps_completed += 1;
-            tokens_processed = tokens_processed.saturating_add(stride as u64);
-            final_training_loss = result.loss;
-            made_progress = true;
+        let result = model.train_step(&batch.inputs, &batch.targets, 0, optimizer)?;
+        steps_completed = steps_completed.checked_add(1).ok_or(TrainingError::StepOverflow)?;
+        progress.optimizer_step = result.optimizer_step;
+        progress.next_batch_index = progress.next_batch_index
+            .checked_add(1).ok_or(TrainingError::StepOverflow)?;
+        progress.tokens_processed = progress.tokens_processed
+            .checked_add(stride as u64).ok_or(TrainingError::StepOverflow)?;
+        final_training_loss = result.loss;
 
-            let validation_loss = if config.validation_interval > 0
-                && steps_completed % config.validation_interval == 0
-            {
-                match validation_tokens {
-                    Some(tokens) => Some(evaluate_corpus(
-                        model,
-                        tokens,
-                        config.batch_size,
-                        config.sequence_length,
-                        config.max_validation_batches,
-                    )?),
-                    None => None,
-                }
-            } else {
-                None
-            };
-            if validation_loss.is_some() {
-                final_validation_loss = validation_loss;
+        let validation_loss = if config.validation_interval > 0
+            && progress.optimizer_step % config.validation_interval == 0
+        {
+            match validation_tokens {
+                Some(tokens) => Some(evaluate_corpus(
+                    model,
+                    tokens,
+                    config.batch_size,
+                    config.sequence_length,
+                    config.max_validation_batches,
+                )?),
+                None => None,
             }
-
-            let elapsed_seconds = started.elapsed().as_secs_f64();
-            let metrics = TrainingMetrics {
-                optimizer_step: result.optimizer_step,
-                training_loss: result.loss,
-                validation_loss,
-                gradient_norm: result.gradient_norm,
-                learning_rate: result.learning_rate,
-                tokens_processed,
-                elapsed_seconds,
-                tokens_per_second: if elapsed_seconds > 0.0 {
-                    tokens_processed as f64 / elapsed_seconds
-                } else { 0.0 },
-            };
-            on_progress(&metrics);
+        } else {
+            None
+        };
+        if validation_loss.is_some() {
+            final_validation_loss = validation_loss;
         }
 
-        if !made_progress {
-            return Err(TrainingError::InvalidConfig(
-                "training corpus contains no complete batch",
-            ).into());
+        let elapsed_seconds = started.elapsed().as_secs_f64();
+        let metrics = TrainingMetrics {
+            optimizer_step: result.optimizer_step,
+            training_loss: result.loss,
+            validation_loss,
+            gradient_norm: result.gradient_norm,
+            learning_rate: result.learning_rate,
+            tokens_processed: progress.tokens_processed,
+            elapsed_seconds,
+            tokens_per_second: if elapsed_seconds > 0.0 {
+                (progress.tokens_processed - initial_tokens_processed) as f64 / elapsed_seconds
+            } else { 0.0 },
+        };
+        on_progress(&metrics);
+
+        if checkpoint_interval > 0
+            && progress.optimizer_step % checkpoint_interval == 0
+        {
+            on_checkpoint(model, optimizer, progress)
+                .map_err(TrainingRunError::Checkpoint)?;
+            last_checkpoint_step = Some(progress.optimizer_step);
         }
     }
 
+    if last_checkpoint_step != Some(progress.optimizer_step) {
+        on_checkpoint(model, optimizer, progress)
+            .map_err(TrainingRunError::Checkpoint)?;
+    }
+
     let elapsed_seconds = started.elapsed().as_secs_f64();
+    let tokens_this_invocation = progress.tokens_processed - initial_tokens_processed;
     Ok(TrainingRunSummary {
         steps_completed,
-        tokens_processed,
+        tokens_processed: tokens_this_invocation,
         final_training_loss,
         final_validation_loss,
         elapsed_seconds,
         tokens_per_second: if elapsed_seconds > 0.0 {
-            tokens_processed as f64 / elapsed_seconds
+            tokens_this_invocation as f64 / elapsed_seconds
         } else { 0.0 },
+        stopped_early,
     })
 }
 
@@ -258,7 +349,11 @@ pub fn evaluate_corpus(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intelligence::{AdamW, ModelConfig, TrainingConfig};
+    use crate::intelligence::{
+        load_checkpoint, save_checkpoint, tokenizer_fingerprint, AdamW, CheckpointMetadata,
+        ModelConfig, Tokenizer, TrainingConfig, TrainingProgress,
+    };
+    use std::cell::Cell;
 
     fn small_model() -> DecoderModel {
         DecoderModel::new(ModelConfig {
@@ -338,4 +433,116 @@ mod tests {
         };
         assert!(run_training(&mut model, &mut optimizer, &[1, 2, 3], None, &valid, |_| {}).is_err());
     }
+    
+    #[test]
+    fn interrupted_training_resumes_identically_to_uninterrupted_run() {
+        let train_tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+        let run_config = TrainingRunConfig {
+            batch_size: 1,
+            sequence_length: 2,
+            max_steps: 4,
+            validation_interval: 0,
+            max_validation_batches: 0,
+        };
+        let optimizer_config = TrainingConfig {
+            learning_rate: 1e-3,
+            warmup_steps: 0,
+            total_steps: 4,
+            ..TrainingConfig::default()
+        };
+
+        let mut uninterrupted_model = small_model();
+        let mut uninterrupted_optimizer =
+            AdamW::new(optimizer_config.clone(), uninterrupted_model.parameter_count() as usize).unwrap();
+        run_training(
+            &mut uninterrupted_model,
+            &mut uninterrupted_optimizer,
+            &train_tokens,
+            None,
+            &run_config,
+            |_| {},
+        ).unwrap();
+
+        let tokenizer = Tokenizer::train(["dragon checkpoint resume"], 256, 2).unwrap();
+        let tokenizer_hash = tokenizer_fingerprint(&tokenizer).unwrap();
+        let dataset_hash = "c".repeat(64);
+        let metadata = CheckpointMetadata {
+            tokenizer_sha256: tokenizer_hash.clone(),
+            dataset_manifest_sha256: dataset_hash.clone(),
+            code_revision: "test".into(),
+            created_unix_seconds: 1,
+        };
+        let checkpoint_path = std::env::temp_dir()
+            .join(format!("dragon-resume-{}.ckpt", std::process::id()));
+
+        let mut interrupted_model = small_model();
+        let mut interrupted_optimizer =
+            AdamW::new(optimizer_config, interrupted_model.parameter_count() as usize).unwrap();
+        let mut progress = TrainingProgress {
+            optimizer_step: 0,
+            tokens_processed: 0,
+            next_batch_index: 0,
+            seed: 7,
+            run_config_json: String::new(),
+        };
+        let progress_reports = Cell::new(0_u64);
+        let interrupted = run_training_resumable(
+            &mut interrupted_model,
+            &mut interrupted_optimizer,
+            &train_tokens,
+            None,
+            &run_config,
+            &mut progress,
+            2,
+            || progress_reports.get() >= 2,
+            |model, optimizer, progress| {
+                save_checkpoint(
+                    &checkpoint_path,
+                    model,
+                    optimizer,
+                    progress.clone(),
+                    metadata.clone(),
+                )
+            },
+            |_| progress_reports.set(progress_reports.get() + 1),
+        ).unwrap();
+        assert!(interrupted.stopped_early);
+        assert_eq!(progress.optimizer_step, 2);
+        assert_eq!(progress.next_batch_index, 2);
+
+        let restored = load_checkpoint(&checkpoint_path, &tokenizer_hash, &dataset_hash).unwrap();
+        let mut resumed_model = restored.model;
+        let mut resumed_optimizer = restored.optimizer;
+        let mut resumed_progress = restored.progress;
+        let continuation_config = TrainingRunConfig {
+            max_steps: 2,
+            ..run_config
+        };
+        let resumed = run_training_resumable(
+            &mut resumed_model,
+            &mut resumed_optimizer,
+            &train_tokens,
+            None,
+            &continuation_config,
+            &mut resumed_progress,
+            0,
+            || false,
+            |_, _, _| Ok(()),
+            |_| {},
+        ).unwrap();
+
+        assert_eq!(resumed.steps_completed, 2);
+        assert_eq!(
+            resumed_model.checkpoint_parameters(),
+            uninterrupted_model.checkpoint_parameters(),
+        );
+        assert_eq!(resumed_optimizer.state(), uninterrupted_optimizer.state());
+        assert_eq!(resumed_progress.optimizer_step, 4);
+        let _ = std::fs::remove_file(&checkpoint_path);
+        let _ = std::fs::remove_file(checkpoint_path.with_file_name(
+            format!("{}.bak", checkpoint_path.file_name().unwrap().to_string_lossy()),
+        ));
+    }
+
+
 }

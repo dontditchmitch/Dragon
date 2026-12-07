@@ -4,6 +4,13 @@
 /config/
 /logs/
 /backups/
+/checkpoints/
+/corpora/
+/datasets/
+/models/
+/training-runs/
+*.ckpt
+*.checkpoint
 /update-cache/
 /cache/
 *.db

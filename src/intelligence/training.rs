@@ -327,6 +327,27 @@ impl<'a> TokenBatcher<'a> {
         }
         Ok(Self { tokens, batch_size, sequence_length, cursor: 0 })
     }
+
+    /// Create a batch iterator positioned at an exact zero-based batch index.
+    /// This supports deterministic resume without replaying earlier batches.
+    pub fn at_batch(
+        tokens: &'a [u32],
+        batch_size: usize,
+        sequence_length: usize,
+        batch_index: usize,
+    ) -> Result<Self, TrainingError> {
+        let mut batcher = Self::new(tokens, batch_size, sequence_length)?;
+        let stride = batch_size.checked_mul(sequence_length)
+            .ok_or(TrainingError::InvalidConfig("batch dimensions overflow"))?;
+        let batches_per_pass = (tokens.len() - 1) / stride;
+        if batch_index >= batches_per_pass {
+            return Err(TrainingError::InvalidConfig("batch index is outside corpus pass"));
+        }
+        batcher.cursor = batch_index.checked_mul(stride)
+            .ok_or(TrainingError::InvalidConfig("batch cursor overflow"))?;
+        Ok(batcher)
+    }
+
     pub fn next_batch(&mut self) -> Option<TokenBatch> {
         let stride = self.batch_size.checked_mul(self.sequence_length)?;
         let end = self.cursor.checked_add(stride)?.checked_add(1)?;

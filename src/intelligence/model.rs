@@ -407,6 +407,15 @@ impl DecoderModel {
         Ok(TrainingStepResult { loss, gradient_norm, learning_rate, optimizer_step })
     }
 
+    pub(crate) fn checkpoint_parameters(&self) -> Vec<f32> { self.flatten_parameters() }
+
+    pub(crate) fn restore_checkpoint_parameters(&mut self, values: &[f32]) -> Result<(), ModelError> {
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err(ModelError::Training(TrainingError::NonFiniteValue));
+        }
+        self.copy_parameters_from_flat(values)
+    }
+
     fn flatten_parameters(&self) -> Vec<f32> {
         let mut values = Vec::with_capacity(self.parameter_count as usize);
         values.extend_from_slice(self.token_embeddings.as_slice());

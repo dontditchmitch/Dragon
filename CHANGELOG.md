@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add compact binary checkpoints for model weights and AdamW moments, with versioned metadata, streaming SHA-256 integrity verification, tokenizer/dataset compatibility checks, finite-state validation, backup-aware replacement, and automatic fallback when the primary checkpoint is invalid.
+- Add resumable corpus training from an exact deterministic batch cursor, periodic checkpoint callbacks, and graceful stop handling between optimizer steps.
+- Verify checkpoint round trips, corruption/truncation rejection, backup retention, and exact equivalence between interrupted/resumed and uninterrupted training.
+
 - Add a bounded deterministic corpus training runner that repeats sequential token batches for a configured update count.
 - Add capped held-out validation and per-step loss, gradient norm, learning-rate, token-throughput, and elapsed-time metrics.
 - Preserve model errors in runner results and test training progress, validation non-mutation, context limits, and undersized corpora.
@@ -25,7 +29,7 @@
 - Add Dragon's first complete decoder-only Transformer forward pass with deterministic initialization, tied embeddings, per-position logits, and greedy next-token selection.
 - Enforce a conservative reference-model parameter ceiling and validate token IDs, empty inputs, and context bounds before inference.
 - Keep the untrained reference model separate from the Assistant UI; training, checkpoint loading, and useful generation are not yet available.
-- Extend decoder tests for finite logits, reproducibility, causal prefix invariance, greedy token bounds, invalid inputs, context overflow, and model-size limits.
+- Extend decoder tests for finite logits, reproducibility, causality, greedy token bounds, invalid inputs, context overflow, and model-size limits.
 
 ## Unreleased
 - Begin Dragon's from-scratch LLM program with a deterministic byte-level BPE tokenizer and validated decoder-only Transformer configuration; no pretrained weights or external model runtime are used by these foundations.
