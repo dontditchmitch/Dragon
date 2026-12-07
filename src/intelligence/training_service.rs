@@ -420,8 +420,8 @@ fn train_and_evaluate(
     Ok(())
 }
 
-/// Return interrupted/recoverable runs with intact manifests and token corpora.
-/// Checkpoint integrity and compatibility are verified again when Resume is used.
+/// Return recoverable runs and evaluated candidates with intact local artifacts.
+/// Checkpoint integrity and compatibility are verified before a run is resumed or promoted.
 pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRunInfo>, String> {
     let runs_dir = runs_dir.as_ref();
     if !runs_dir.exists() { return Ok(Vec::new()); }
