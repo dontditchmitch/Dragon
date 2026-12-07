@@ -48,19 +48,20 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Define and validate a versionable model configuration.
 - Keep all model artifacts outside the source repository.
 
-### 1 — Tensor and model implementation (forward pass and training primitives implemented; model backpropagation pending)
+### 1 — Tensor and model implementation (forward pass and operation-level gradients implemented; block/model integration pending)
 
 - Choose and document a CPU tensor strategy after benchmark prototypes.
 - Implement deterministic parameter initialization with explicit seeds.
 - Implement embeddings, RMSNorm, RoPE, causal attention, SwiGLU, residual paths, and tied output projection.
+- Compose operation-level derivatives into decoder-block and whole-model backpropagation, including tied embeddings.
 - Add shape, numerical-stability, causality, and gradient tests.
 - Keep the reference implementation simple and inspectable before optimizing.
 
-Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives now include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. The cross-entropy derivative is checked against finite differences.
+Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. An explicit reverse-mode gradient module now covers matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU; its operation-level gradients are checked against finite differences. The backward operations are not yet composed into a full decoder-block/model backward pass, so end-to-end training remains unavailable.
 
 ### 2 — Training engine (foundational primitives implemented; end-to-end training pending)
 
-- Implement next-token cross-entropy and backpropagation.
+- Connect next-token cross-entropy to whole-model backpropagation and optimizer updates.
 - Add optimizer state, gradient clipping, learning-rate schedule, batching, and validation.
 - Add deterministic checkpoint save/restore, including optimizer and RNG state.
 - Support interruption and resume without silently resetting training progress.

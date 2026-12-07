@@ -38,6 +38,8 @@ impl Tensor2D {
     pub fn rows(&self) -> usize { self.rows }
     pub fn cols(&self) -> usize { self.cols }
     pub fn as_slice(&self) -> &[f32] { &self.data }
+    /// Mutable row-major storage for explicit optimizer and gradient operations.
+    pub fn data_mut(&mut self) -> &mut [f32] { &mut self.data }
     pub fn get(&self, row: usize, col: usize) -> Option<f32> {
         (row < self.rows && col < self.cols).then(|| self.data[row * self.cols + col])
     }
