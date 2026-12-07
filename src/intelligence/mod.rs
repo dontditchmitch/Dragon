@@ -6,7 +6,7 @@
 //! and reusable training primitives.
 pub mod autograd;
 pub mod checkpoint;
-pub mod dataset;
+pub mod local_dataset;
 pub mod model;
 pub mod model_config;
 pub mod tensor;
@@ -16,7 +16,7 @@ pub mod transformer;
 pub mod tokenizer;
 pub mod token_corpus;
 
-pub use dataset::{prepare_dataset, DatasetError, DatasetManifest, DatasetPrepareRequest, DatasetPrepareSummary, DatasetSource};
+pub use local_dataset::{prepare_dataset, DatasetError, DatasetManifest, DatasetPrepareRequest, DatasetPrepareSummary, DatasetSource};
 pub use checkpoint::{
     load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata,
     RestoredTrainingState, TrainingProgress,
