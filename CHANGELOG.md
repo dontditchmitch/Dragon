@@ -1,8 +1,8 @@
 ## Unreleased
 
-- Add versioned local training checkpoints for model configuration and weights, AdamW configuration and moments, training progress, tokenizer and dataset-manifest fingerprints, code revision, and timestamp.
-- Verify checkpoint payload integrity and compatibility, reject malformed/non-finite state, bound file size, and use synced temporary writes with a previous-checkpoint backup.
-- Add checkpoint round-trip, fingerprint-mismatch, and truncated-file tests; runner-level resume, periodic saves, graceful interruption, and resumed-run equivalence remain pending.
+- Add compact binary checkpoints for model weights and AdamW moments, with versioned metadata, streaming SHA-256 integrity verification, tokenizer/dataset compatibility checks, finite-state validation, and backup-aware atomic replacement.
+- Add resumable corpus training from an exact deterministic batch cursor, periodic checkpoint callbacks, and graceful stop handling between optimizer steps.
+- Verify checkpoint round trips, corruption/truncation rejection, backup retention, and exact equivalence between interrupted/resumed and uninterrupted training.
 
 - Add a bounded deterministic corpus training runner that repeats sequential token batches for a configured update count.
 - Add capped held-out validation and per-step loss, gradient norm, learning-rate, token-throughput, and elapsed-time metrics.
