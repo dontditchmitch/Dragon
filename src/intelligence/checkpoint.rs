@@ -179,6 +179,35 @@ pub fn save_checkpoint(
     result
 }
 
+fn checked_parameter_count(config: &ModelConfig) -> Result<u64, String> {
+    config.validate().map_err(|error| error.to_string())?;
+    let vocab = u64::try_from(config.vocab_size)
+        .map_err(|_| "vocabulary size overflow".to_string())?;
+    let hidden = u64::try_from(config.hidden_size)
+        .map_err(|_| "hidden size overflow".to_string())?;
+    let intermediate = u64::try_from(config.intermediate_size)
+        .map_err(|_| "intermediate size overflow".to_string())?;
+    let layers = u64::try_from(config.num_layers)
+        .map_err(|_| "layer count overflow".to_string())?;
+    let embeddings = vocab.checked_mul(hidden)
+        .ok_or_else(|| "embedding parameter count overflow".to_string())?;
+    let attention = hidden.checked_mul(hidden)
+        .and_then(|value| value.checked_mul(4))
+        .ok_or_else(|| "attention parameter count overflow".to_string())?;
+    let feed_forward = hidden.checked_mul(intermediate)
+        .and_then(|value| value.checked_mul(3))
+        .ok_or_else(|| "feed-forward parameter count overflow".to_string())?;
+    let norms = hidden.checked_mul(2)
+        .ok_or_else(|| "normalization parameter count overflow".to_string())?;
+    let per_layer = attention.checked_add(feed_forward)
+        .and_then(|value| value.checked_add(norms))
+        .ok_or_else(|| "layer parameter count overflow".to_string())?;
+    embeddings.checked_add(layers.checked_mul(per_layer)
+        .ok_or_else(|| "model parameter count overflow".to_string())?)
+        .and_then(|value| value.checked_add(hidden))
+        .ok_or_else(|| "model parameter count overflow".to_string())
+}
+
 fn validate_fingerprint(value: &str) -> Result<(), String> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("checkpoint fingerprints must be 64-character SHA-256 hex".into());
@@ -292,8 +321,7 @@ pub fn load_checkpoint(
         return Err("dataset manifest fingerprint mismatch".into());
     }
 
-    let expected_parameters = saved.model_config.estimated_parameters()
-        .map_err(|error| error.to_string())?;
+    let expected_parameters = checked_parameter_count(&saved.model_config)?;
     if expected_parameters != parameter_count {
         return Err("checkpoint parameter count does not match model configuration".into());
     }
