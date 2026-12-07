@@ -62,7 +62,7 @@ pub fn split_for_source(source_id: &str, seed: u64) -> DatasetSplit {
     match bucket { 0..=89 => DatasetSplit::Train, 90..=94 => DatasetSplit::Validation, _ => DatasetSplit::Test }
 }
 
-fn validate_example(example: &ConversationExample) -> Result<(), DatasetError> {
+pub(crate) fn validate_example(example: &ConversationExample) -> Result<(), DatasetError> {
     if example.id.trim().is_empty() || example.source_id.trim().is_empty() { return Err(DatasetError::Invalid("example and source IDs are required")); }
     if example.turns.len() < 2 { return Err(DatasetError::Invalid("conversation needs at least two turns")); }
     let mut saw_user = false; let mut saw_assistant = false;
