@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add a transactional model `train_step` that applies AdamW to the full tied-embedding decoder using the configured learning-rate schedule.
+- Keep model parameters and optimizer moments unchanged when a training update fails; test successful updates and optimizer-state restoration.
+- Export structured training-step results and document that corpus orchestration, validation, and checkpoints remain pending.
+
 - Add whole-model next-token loss backpropagation through final RMSNorm, all decoder blocks, and the tied input/output embedding table.
 - Accumulate tied embedding gradients from both output projection and input lookup paths; verify a shared embedding gradient against finite differences.
 - Return structured model gradients without mutating model weights; optimizer-driven training loop remains pending.
