@@ -305,6 +305,26 @@ fn train_and_evaluate(
         (model, optimizer, progress)
     };
 
+    let model_config = model.config();
+    if model_config.vocab_size != tokenizer.vocabulary_size()
+        || model_config.context_length != 128
+        || model_config.hidden_size != 64
+        || model_config.num_layers != 2
+        || model_config.num_attention_heads != 4
+        || model_config.intermediate_size != 128
+    {
+        return Err("checkpoint architecture does not match the saved Dragon CPU training profile".into());
+    }
+    let expected_optimizer_config = TrainingConfig {
+        learning_rate: 3e-4,
+        warmup_steps: run_manifest.max_steps.min(25),
+        total_steps: run_manifest.max_steps,
+        ..TrainingConfig::default()
+    };
+    if optimizer.config() != &expected_optimizer_config {
+        return Err("checkpoint optimizer configuration does not match the saved run profile".into());
+    }
+
     if !checkpoint_path.exists() && !checkpoint_path.with_file_name("model.ckpt.bak").exists() {
         super::save_checkpoint(&checkpoint_path, &model, &optimizer, progress.clone(), metadata.clone())
             .map_err(|error| format!("could not write initial recovery checkpoint: {error}"))?;
@@ -428,9 +448,25 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
         let restored = match load_checkpoint(&checkpoint_path, &tokenizer_hash, &manifest.dataset_manifest_sha256) {
             Ok(state) => state, Err(_) => continue,
         };
+        let expected_optimizer_config = TrainingConfig {
+            learning_rate: 3e-4,
+            warmup_steps: manifest.max_steps.min(25),
+            total_steps: manifest.max_steps,
+            ..TrainingConfig::default()
+        };
+        let model_config = restored.model.config();
+        let expected_identity = serde_json::to_string(&(1_usize, TRAINING_SEQUENCE_LENGTH, 0_u64, 0_usize)).ok();
         if restored.progress.seed != manifest.seed
-            || restored.optimizer.config().total_steps != manifest.max_steps
+            || restored.optimizer.config() != &expected_optimizer_config
             || restored.progress.optimizer_step > manifest.max_steps
+            || model_config.vocab_size != tokenizer.vocabulary_size()
+            || model_config.context_length != 128
+            || model_config.hidden_size != 64
+            || model_config.num_layers != 2
+            || model_config.num_attention_heads != 4
+            || model_config.intermediate_size != 128
+            || (!restored.progress.run_config_json.is_empty()
+                && Some(&restored.progress.run_config_json) != expected_identity.as_ref())
         { continue; }
         runs.push(TrainingRunInfo {
             run_dir,
