@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Overview, Assistant, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
+enum Page { Overview, Assistant, Training, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
 
 pub struct DragonApp {
     identity: Identity,
@@ -186,6 +186,63 @@ impl DragonApp {
         }
     }
 
+    /// Guided entry point for Dragon's native training workflow. The controls
+    /// intentionally describe the current implementation boundary; no training
+    /// action is offered until file streaming and dataset validation are wired in.
+    fn training_page(&self, ui: &mut egui::Ui) {
+        ui.heading("Dragon Model Training");
+        ui.label("Train Dragon's own language model locally. Training data and checkpoints stay on this device.");
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Current status");
+                ui.colored_label(egui::Color32::from_rgb(210, 165, 65), "Training setup in development");
+            });
+            ui.label("The native tokenizer, Transformer, optimizer, validation loop, and resumable checkpoints are implemented.");
+            ui.label("The next required piece is streaming dataset ingestion. The current trainer still expects token data in memory, so a full corpus training run is not available from this screen yet.");
+            ui.label("Dragon's Assistant remains separate and will not use random or untrained weights.");
+        });
+
+        ui.add_space(10.0);
+        ui.heading("Guided training workflow");
+        let stages = [
+            ("1. Choose training data", "Select local text files or a prepared dataset. Dragon will show source, license, language, size, and privacy details before use."),
+            ("2. Prepare and verify", "Dragon will filter malformed text, remove duplicates, create reproducible train/validation/test splits, and build a dataset manifest."),
+            ("3. Configure training", "Choose a recommended resource preset. Advanced settings will remain optional and explain learning rate, batch size, context length, and training steps."),
+            ("4. Train and monitor", "Start, pause, resume, or safely stop. Follow live loss, validation loss, tokens/second, memory use, elapsed time, and checkpoint status."),
+            ("5. Evaluate and promote", "Review held-out tests and sample outputs. A checkpoint will not become the Assistant's active model until it passes evaluation and you approve it."),
+        ];
+        for (title, description) in stages {
+            ui.group(|ui| {
+                ui.strong(title);
+                ui.label(description);
+            });
+        }
+
+        ui.add_space(10.0);
+        ui.heading("Resource-aware defaults");
+        ui.label(format!("Detected memory: {}", if self.hardware.total_memory_mb == 0 {
+            "not available".to_owned()
+        } else {
+            format!("{} MB", self.hardware.total_memory_mb)
+        }));
+        ui.label(format!("Available CPU threads: {}", self.hardware.logical_cpus));
+        ui.label("The first-run wizard will default to a conservative CPU profile, small batches, and bounded memory use. Larger settings will require an explicit choice.");
+        ui.label("Training can run on a more capable machine; the resulting model will be checked against the deployment machine's memory budget before activation.");
+
+        ui.add_space(10.0);
+        ui.heading("Privacy and data safety");
+        ui.label("• No pretrained weights or remote inference services.");
+        ui.label("• No private conversations are used for training unless you explicitly approve selected examples.");
+        ui.label("• Raw datasets, tokenized data, and checkpoints stay outside the Git repository.");
+        ui.label("• Every run records dataset provenance, tokenizer fingerprint, model configuration, seed, and code revision.");
+        ui.label("• Checkpoints are saved with integrity checks so interrupted runs can resume safely.");
+
+        ui.add_space(8.0);
+        ui.label("Next implementation milestone: streaming local corpus ingestion and dataset preparation. Training controls will become active when that pipeline is connected and tested.");
+    }
+
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
         ui.heading(title);
         ui.add_space(8.0);
@@ -250,6 +307,7 @@ impl eframe::App for DragonApp {
             ui.separator();
             ui.selectable_value(&mut self.page, Page::Overview, "Overview");
             ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");
+            ui.selectable_value(&mut self.page, Page::Training, "Model Training");
             ui.selectable_value(&mut self.page, Page::Agents, "Agents");
             ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
             ui.selectable_value(&mut self.page, Page::Memory, "Memory");
@@ -271,6 +329,7 @@ impl eframe::App for DragonApp {
                 match self.page {
                     Page::Overview => self.overview(ui),
                     Page::Assistant => {},
+                    Page::Training => self.training_page(ui),
                     Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
                     Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),
                     Page::Memory => Self::placeholder(ui, "Memory", "Shared and device-local memory browsing and management will appear here."),
