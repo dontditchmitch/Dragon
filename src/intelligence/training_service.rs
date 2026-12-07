@@ -642,6 +642,11 @@ mod tests {
         write_run_manifest(&root, &manifest).unwrap();
         update_run_status(&root, "interrupted").unwrap();
         assert_eq!(read_run_manifest(&root).unwrap().status, "interrupted");
+        update_run_evaluation(&root, 1.25, 1.5).unwrap();
+        let evaluated = read_run_manifest(&root).unwrap();
+        assert_eq!(evaluated.status, "evaluated");
+        assert_eq!(evaluated.validation_loss, Some(1.25));
+        assert_eq!(evaluated.test_loss, Some(1.5));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -695,6 +700,13 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].completed_steps, 0);
         assert_eq!(runs[0].max_steps, 20);
+        assert_eq!(runs[0].validation_loss, None);
+        update_run_evaluation(&run_dir, 2.0, 2.1).unwrap();
+        let candidates = find_resumable_runs(&root).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].status, "evaluated");
+        assert_eq!(candidates[0].validation_loss, Some(2.0));
+        assert_eq!(candidates[0].test_loss, Some(2.1));
         fs::remove_dir_all(root).unwrap();
     }
 
