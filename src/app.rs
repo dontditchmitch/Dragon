@@ -1,6 +1,8 @@
 use crate::{
-    assistant::Assistant, config::Settings, core::Identity, hardware::HardwareSnapshot, memory::Database,
+    assistant::Assistant, backup::BackupManager, config::{AppPaths, Settings},
+    core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
+    update_service::{UpdateService, UpdateStatus},
 };
 use eframe::egui;
 
@@ -15,15 +17,111 @@ pub struct DragonApp {
     settings: Settings,
     peer_security: PeerSecurity,
     assistant: Assistant,
+    update_service: UpdateService,
+    update_status: UpdateStatus,
     status: String,
     page: Page,
 }
 
 impl DragonApp {
     pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
-        database: Database, settings: Settings, peer_security: PeerSecurity, assistant: Assistant) -> Self {
+        database: Database, settings: Settings, peer_security: PeerSecurity, assistant: Assistant,
+        update_service: UpdateService) -> Self {
         Self { identity, hardware, node, database, settings,
-            peer_security, assistant, status: "Core initialized".into(), page: Page::Overview }
+            peer_security, assistant, update_service, update_status: UpdateStatus::Disabled,
+            status: "Core initialized".into(), page: Page::Overview }
+    }
+
+    fn updates_page(&mut self, ui: &mut egui::Ui) {
+        self.update_service.poll(&mut self.update_status);
+        ui.heading("Dragon Updates");
+        ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+        ui.label(format!("Update channel: {}", self.settings.update_channel));
+        ui.add_space(8.0);
+
+        match &self.update_status {
+            UpdateStatus::Disabled => {
+                ui.label("Automatic background checks are disabled. You can still check manually.");
+            }
+            UpdateStatus::NotConfigured => {
+                ui.label("Update source not configured. Add a trusted HTTPS manifest URL and Ed25519 public key in config/dragon.toml.");
+            }
+            UpdateStatus::Checking => {
+                ui.label("Checking the signed release manifest…");
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            UpdateStatus::UpToDate { version } => {
+                ui.label(format!("Dragon is up to date ({version})."));
+            }
+            UpdateStatus::Available(release) => {
+                ui.colored_label(egui::Color32::from_rgb(80, 170, 110),
+                    format!("Update available: {}", release.version));
+                if !release.release_notes.trim().is_empty() {
+                    ui.label(&release.release_notes);
+                }
+            }
+            UpdateStatus::Failed(error) => {
+                ui.colored_label(egui::Color32::from_rgb(200, 80, 60),
+                    format!("Update check failed: {error}"));
+            }
+        }
+
+        ui.add_space(8.0);
+        let configured = !self.settings.update_manifest_url.trim().is_empty()
+            && !self.settings.update_public_key_hex.trim().is_empty();
+        let mut check_now = false;
+        let mut apply_now = false;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(configured, egui::Button::new("Check now")).clicked() {
+                check_now = true;
+            }
+            if matches!(self.update_status, UpdateStatus::Available(_))
+                && ui.button("Download, verify & restart").clicked()
+            {
+                apply_now = true;
+            }
+        });
+        if check_now {
+            self.update_service.request_check();
+            self.update_status = UpdateStatus::Checking;
+        }
+        if apply_now {
+            self.update_status = UpdateStatus::Checking;
+            let result = (|| -> anyhow::Result<bool> {
+                let paths = AppPaths::discover()?;
+                let backups = BackupManager::new(&paths);
+                crate::update_flow::stage_and_handoff(
+                    &paths, &self.settings, &self.database, &backups
+                )
+            })();
+            match result {
+                Ok(true) => {
+                    ui.label("Verified update staged. Dragon is closing so the independent updater can replace the executable.");
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Ok(false) => {
+                    self.update_status = UpdateStatus::Failed(
+                        "No update was staged. Check the update source and installed version.".into()
+                    );
+                }
+                Err(error) => {
+                    self.update_status = UpdateStatus::Failed(format!("{error:#}"));
+                }
+            }
+        }
+
+        ui.add_space(12.0);
+        ui.heading("How delivery works");
+        ui.label("Dragon checks signed release metadata in the background every six hours when automatic checks are enabled.");
+        ui.label("A compatible update is downloaded only after you choose Download, verify & restart. The package is hash-checked, a recovery backup is created, and the separate updater performs the executable swap after Dragon exits.");
+        ui.label("The previous executable is retained for rollback if the new build fails its startup health check.");
+        ui.add_space(8.0);
+        ui.heading("Safety policy");
+        ui.label("• Ed25519 signatures and SHA-256 package hashes are verified.");
+        ui.label("• OS/architecture, release channel, version, and minimum-version constraints are checked.");
+        ui.label("• Update checks never replace a running executable.");
+        ui.label("• Installation requires an explicit action and a fresh backup.");
+        ui.label("• The publisher must provide a signed manifest and a directly executable platform package.");
     }
 
     fn assistant_page(&mut self, ui: &mut egui::Ui) {
@@ -246,23 +344,7 @@ impl eframe::App for DragonApp {
                         ui.add_space(10.0);
                         ui.label("Known limitations: no in-app restore workflow, no automated self-repair, and no distributed backup replication yet.");
                     }
-                    Page::Updates => {
-                        ui.heading("Dragon Updates");
-                        ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
-                        ui.label("Update channel: Stable (default)");
-                        ui.label("Update checks: Not configured");
-                        ui.add_space(8.0);
-                        ui.label("The signed-update verification and package-integrity engine is included in this build.");
-                        ui.label("A trusted update-manifest URL and publisher public key must be configured before checks can run.");
-                        ui.label("Verified update artifacts can be retained in a local cache for later distribution.");
-                        ui.add_space(8.0);
-                        ui.heading("Safety policy");
-                        ui.label("• Manifest signatures are verified with Ed25519.");
-                        ui.label("• Downloaded packages are checked against their SHA-256 digest.");
-                        ui.label("• Invalid signatures, hashes, versions, or platform targets are rejected.");
-                        ui.label("• Peer distribution and installation remain disabled until authenticated encrypted peer sessions and rollback-safe installers exist.");
-                        ui.label("• Offline/manual operation remains supported.");
-                    }
+                    Page::Updates => self.updates_page(ui),
                     Page::Settings => Self::placeholder(ui, "Settings", "Application, privacy, network, and resource settings will appear here."),
                 }
             });
