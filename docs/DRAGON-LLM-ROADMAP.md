@@ -42,14 +42,14 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 
 The desktop app must expose model training as a guided, understandable workflow rather than requiring users to edit TOML or run raw commands.
 
-- Add a dedicated Model Training page with a clear readiness state and a five-stage flow: choose data, prepare/verify, configure, train/monitor, evaluate/promote.
-- Provide a beginner path with conservative, hardware-aware presets; keep advanced optimizer/model controls optional and explain each setting in plain language.
+- Add a dedicated Model Training page with a five-stage flow: choose data, prepare/verify, configure, train/monitor, evaluate/promote. The initial GUI training path is now connected.
+- Provide a conservative CPU starter profile and explain its small architecture, tokenizer and dataset size limits. Advanced optimizer/model controls remain a follow-up.
 - Show dataset provenance, license, language, size, preprocessing, split counts, and privacy status before training can start.
-- Display live training and validation loss, tokens processed, tokens/second, elapsed time, memory use, current checkpoint, and estimated remaining work when it can be calculated reliably.
-- Provide safe pause/resume/stop controls, automatic checkpointing, visible error messages, and a clear recovery action.
+- Display live training loss, tokens processed, tokens/second, elapsed time, gradient norm, learning rate, and evaluation losses. Memory and reliable remaining-time estimates remain follow-up work.
+- Provide in-run pause/resume/stop controls, periodic checkpointing, visible errors, and checkpoint preservation on stop. Restarting a previously stopped run from its persisted checkpoint is not yet exposed in the GUI.
 - Explain that pretraining and assistant instruction tuning are different stages; never imply a checkpoint is useful or active until evaluation and explicit promotion.
 - Keep all controls responsive and accessible at smaller window sizes; use plain labels, tooltips/help text, and sensible defaults.
-- Do not expose a Start button until the complete data and training pipeline is connected. The current Training page is an honest status/roadmap view, not a claim that corpus training is ready from the GUI.
+- The Start button is enabled only when all prepared splits and the manifest exist and the configured step count is valid. The first GUI profile intentionally enforces small dataset limits.
 
 ## Milestones
 
@@ -101,6 +101,18 @@ Current implementation includes a dependency-free f32 CPU tensor core, RoPE and 
 - Teach turn structure, tool-call syntax, refusal behavior, uncertainty, and concise responses.
 - Build held-out tests for instruction following, factuality, basic reasoning, and tool-use reliability.
 - Keep model behavior policy and application-side permissions separate: the model never grants itself operating-system privileges.
+
+### 5 — Desktop training lifecycle (initial CPU workflow implemented; durable resume and instruction tuning pending)
+
+- Connect local dataset preparation to a background worker.
+- Train a local byte-BPE tokenizer from the training split and persist it with the exact dataset manifest.
+- Convert training text to a seekable on-disk token corpus and train the native Transformer from bounded batches.
+- Show live loss, gradient norm, learning rate, token throughput, and elapsed time.
+- Support pause/resume during a live process and stop between optimizer steps with a checkpoint saved.
+- Evaluate validation and test splits before a candidate is shown.
+- Require explicit promotion; verify artifact compatibility and preserve the previous active model as a rollback directory.
+- Current starter limits: 2 MiB training text, 512 KiB validation/test text, vocabulary up to 512, context 128, hidden size 64, two layers. These conservative limits are a first CPU experiment, not a quality guarantee.
+- Follow up with restartable checkpoint resume in the UI, better progress/memory telemetry, tokenizer performance improvements, model quality evaluation, and a separate instruction-tuning workflow.
 
 ### 6 — Local inference and packaging (initial inference path implemented; optimization and deployment workflow pending)
 

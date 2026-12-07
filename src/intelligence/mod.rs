@@ -15,6 +15,7 @@ pub mod inference;
 pub mod tensor;
 pub mod training;
 pub mod training_runner;
+pub mod training_service;
 pub mod transformer;
 pub mod tokenizer;
 pub mod streaming_runner;

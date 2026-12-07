@@ -43,6 +43,10 @@ The default research configuration is larger than this active-checkpoint guard a
 
 ## Training and promotion status
 
-The Training page currently prepares local datasets and explains the training workflow. It does not yet launch a complete desktop training run, evaluate a candidate model, or promote its outputs into the active directory. Until that lifecycle is connected, model artifact creation and promotion remain a developer-managed process using Dragon's native tokenizer, trainer, and checkpoint APIs.
+The Training page now launches a background native CPU training job from a prepared dataset. The initial profile learns a byte-BPE tokenizer from train.txt, writes train.tokens to a run-specific local directory, trains a small Transformer from disk-backed batches, saves checkpoints every 100 steps, and reports loss, gradient norm, learning rate, tokens processed, throughput, and elapsed time. Pause and resume apply to the current live worker; Stop saves the latest safe checkpoint but does not yet expose restartable resume after Dragon exits.
+
+The current conservative profile accepts up to 2 MiB of training text and 512 KiB each for validation and test text, with a maximum 512-token vocabulary, 128-token context, 64 hidden dimensions, two layers, and four attention heads. These limits are intended to keep the initial tokenizer/training experiment bounded on CPU-only low-memory devices. They do not imply that the resulting model is useful or conversationally capable.
+
+After training, Dragon evaluates validation and test splits and offers a candidate for explicit promotion. Promotion verifies the tokenizer, exact dataset-manifest fingerprint, checkpoint integrity, and model vocabulary; it stages a complete artifact directory and preserves the previous active model in a timestamped rollback directory. Restart Dragon after promotion to load the candidate. No model is promoted automatically.
 
 Never overwrite an existing active model while Dragon is running. Preserve the previous checkpoint and its matching tokenizer/manifest as a rollback set. Only promote a complete, evaluated artifact set whose checkpoint fingerprints match the accompanying files.
