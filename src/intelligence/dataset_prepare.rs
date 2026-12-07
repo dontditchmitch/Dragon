@@ -84,6 +84,7 @@ pub fn prepare_approved_conversations(
     let mut seen: [HashSet<String>; 3] = [HashSet::new(), HashSet::new(), HashSet::new()];
     for example in examples {
         if !example.approved_for_training { continue; }
+        super::dataset::validate_example(example).map_err(|_| PreparationError::Invalid("conversation example failed validation"))?;
         let rendered = render_example(example);
         if rendered.trim().is_empty() { continue; }
         let index = match split_for_source(&example.source_id, config.split_seed) {
@@ -102,20 +103,23 @@ pub fn prepare_approved_conversations(
     let training_corpus_path = config.output_dir.join("train.tokens");
     let validation_corpus_path = config.output_dir.join("validation.tokens");
     let test_corpus_path = config.output_dir.join("test.tokens");
-    let encode = |texts: &[String]| -> Vec<u32> {
-        texts.iter().flat_map(|text| tokenizer.encode(text).unwrap_or_default()).collect()
+    let encode = |texts: &[String]| -> Result<Vec<u32>, PreparationError> {
+        let mut tokens = Vec::new();
+        for text in texts { tokens.extend(tokenizer.encode(text)?); }
+        Ok(tokens)
     };
-    let train_count = write_token_corpus(&training_corpus_path, encode(&partitions[0]))?;
-    let validation_count = write_token_corpus(&validation_corpus_path, encode(&partitions[1]))?;
-    let test_count = write_token_corpus(&test_corpus_path, encode(&partitions[2]))?;
-    let mut source_hashes = std::collections::BTreeMap::<String, Sha256>::new();
+    let train_count = write_token_corpus(&training_corpus_path, encode(&partitions[0])?)?;
+    let validation_count = write_token_corpus(&validation_corpus_path, encode(&partitions[1])?)?;
+    let test_count = write_token_corpus(&test_corpus_path, encode(&partitions[2])?)?;
+    let mut source_hashes = std::collections::BTreeMap::<String, (Sha256, u64)>::new();
     for example in examples.iter().filter(|example| example.approved_for_training) {
-        source_hashes.entry(example.source_id.clone()).or_insert_with(Sha256::new)
-            .update(render_example(example).as_bytes());
+        let entry = source_hashes.entry(example.source_id.clone()).or_insert_with(|| (Sha256::new(), 0));
+        entry.0.update(render_example(example).as_bytes());
+        entry.1 += 1;
     }
-    let sources = source_hashes.into_iter().map(|(id, hash)| DatasetSource {
+    let sources = source_hashes.into_iter().map(|(id, (hash, records))| DatasetSource {
         id, path: "approved-conversations.jsonl".into(), license: config.license.clone(),
-        language: config.language.clone(), sha256: hex::encode(hash.finalize()), records: 1,
+        language: config.language.clone(), sha256: hex::encode(hash.finalize()), records,
     }).collect();
     let manifest = DatasetManifest {
         format_version: 1, created_utc: chrono::Utc::now().to_rfc3339(),
@@ -125,7 +129,7 @@ pub fn prepare_approved_conversations(
     };
     let manifest_path = config.output_dir.join("dataset-manifest.json");
     fs::write(manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
-    let _ = (train_count, validation_count, test_count);
+    let _token_counts = (train_count, validation_count, test_count);
     let tokenizer_sha256 = sha256_bytes(&tokenizer_bytes);
     Ok(PreparedDataset { manifest, tokenizer_path, training_corpus_path, validation_corpus_path, test_corpus_path, tokenizer_sha256 })
 }
