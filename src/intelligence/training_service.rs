@@ -260,8 +260,19 @@ fn train_and_evaluate(
     {
         let restored = load_checkpoint(&checkpoint_path, &tokenizer_hash, &dataset_hash)
             .map_err(|error| format!("could not restore verified checkpoint: {error}"))?;
-        if restored.progress.seed != run_manifest.seed {
-            return Err("checkpoint seed does not match the saved run configuration".into());
+        if restored.progress.seed != run_manifest.seed
+            || restored.optimizer.config().total_steps != run_manifest.max_steps
+            || restored.progress.optimizer_step > run_manifest.max_steps
+        {
+            return Err("checkpoint training configuration does not match the saved run manifest".into());
+        }
+        let expected_run_identity = serde_json::to_string(&(1_usize, TRAINING_SEQUENCE_LENGTH, 0_u64, 0_usize))
+            .map_err(|error| error.to_string())?;
+        if (!restored.progress.run_config_json.is_empty()
+            && restored.progress.run_config_json != expected_run_identity)
+            || (restored.progress.optimizer_step > 0 && restored.progress.run_config_json.is_empty())
+        {
+            return Err("checkpoint batch configuration does not match this training profile".into());
         }
         (restored.model, restored.optimizer, restored.progress)
     } else {
@@ -414,12 +425,13 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
         };
         if hex::encode(Sha256::digest(&dataset_bytes)) != manifest.dataset_manifest_sha256 { continue; }
         let checkpoint_path = run_dir.join("model.ckpt");
-        if load_checkpoint(&checkpoint_path, &tokenizer_hash, &manifest.dataset_manifest_sha256).is_err() {
-            continue;
-        }
         let restored = match load_checkpoint(&checkpoint_path, &tokenizer_hash, &manifest.dataset_manifest_sha256) {
             Ok(state) => state, Err(_) => continue,
         };
+        if restored.progress.seed != manifest.seed
+            || restored.optimizer.config().total_steps != manifest.max_steps
+            || restored.progress.optimizer_step > manifest.max_steps
+        { continue; }
         runs.push(TrainingRunInfo {
             run_dir,
             status: manifest.status,
@@ -481,7 +493,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::io::Write;
         file.write_all(bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&temp, path).map_err(|e| e.to_string())?;
+        let backup = path.with_extension("json.bak");
+        let had_old = path.exists();
+        if had_old {
+            if backup.exists() { fs::remove_file(&backup).map_err(|e| e.to_string())?; }
+            fs::rename(path, &backup).map_err(|e| e.to_string())?;
+        }
+        if let Err(error) = fs::rename(&temp, path) {
+            if had_old { let _ = fs::rename(&backup, path); }
+            return Err(error.to_string());
+        }
         Ok(())
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); }
