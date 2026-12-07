@@ -14,6 +14,7 @@ from scripts.create_update_manifests import (
     parse_version,
     sha256_file,
     signed_manifest,
+    validate_version_policy,
 )
 
 
@@ -70,6 +71,13 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertGreater(parse_version("0.2.10"), parse_version("0.2.9"))
         self.assertLessEqual(parse_version("0.2.8"), parse_version("0.2.9"))
         self.assertEqual(parse_version("0.2.8"), parse_version("0.2.8.0"))
+
+    def test_minimum_supported_version_must_precede_release(self) -> None:
+        validate_version_policy("0.2.9", "0.2.8")
+        with self.assertRaises(ValueError):
+            validate_version_policy("0.2.9", "0.2.9")
+        with self.assertRaises(ValueError):
+            validate_version_policy("0.2.9", "0.2.10")
 
 
 if __name__ == "__main__":
