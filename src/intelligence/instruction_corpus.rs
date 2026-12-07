@@ -70,6 +70,7 @@ pub fn load_supervised_split(
     expected_sha256: &str,
     tokenizer: &Tokenizer,
     max_sequence_tokens: usize,
+    private_data_authorized: bool,
 ) -> Result<SupervisedCorpus, InstructionCorpusError> {
     if max_sequence_tokens < 2 {
         return Err(InstructionCorpusError::InvalidRecord {
@@ -113,6 +114,12 @@ pub fn load_supervised_split(
         {
             return Err(InstructionCorpusError::InvalidRecord {
                 line: index + 1, reason: "instruction, response, source_id, source, and license are required".into()
+            });
+        }
+        if example.contains_private_data && !private_data_authorized {
+            return Err(InstructionCorpusError::InvalidRecord {
+                line: index + 1,
+                reason: "record contains private data but explicit authorization was not provided".into(),
             });
         }
         let prefix = format!("### Instruction:\n{}\n### Response:\n", example.instruction.trim());
@@ -194,7 +201,7 @@ mod tests {
         let path = temp_file(&bytes);
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
         let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
-        let corpus = load_supervised_split(&path, &hash, &tokenizer, 512).unwrap();
+        let corpus = load_supervised_split(&path, &hash, &tokenizer, 512, false).unwrap();
         let sequence = &corpus.sequences[0];
         let first_supervised = sequence.loss_mask.iter().position(|v| *v).unwrap();
         assert!(sequence.loss_mask[..first_supervised].iter().all(|v| !v));
@@ -211,9 +218,28 @@ mod tests {
         let path = temp_file(&bytes);
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
         assert!(matches!(
-            load_supervised_split(&path, &"0".repeat(64), &tokenizer, 512),
+            load_supervised_split(&path, &"0".repeat(64), &tokenizer, 512, false),
             Err(InstructionCorpusError::IntegrityMismatch)
         ));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn private_records_require_explicit_authorization_at_loader_boundary() {
+        let mut private_example = serde_json::from_str::<InstructionExample>(
+            &example("Private question", "Private answer")
+        ).unwrap();
+        private_example.contains_private_data = true;
+        let bytes = format!("{}\\n", serde_json::to_string(&private_example).unwrap());
+        let path = temp_file(&bytes);
+        let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
+        let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
+
+        assert!(matches!(
+            load_supervised_split(&path, &hash, &tokenizer, 512, false),
+            Err(InstructionCorpusError::InvalidRecord { .. })
+        ));
+        assert!(load_supervised_split(&path, &hash, &tokenizer, 512, true).is_ok());
         fs::remove_file(path).unwrap();
     }
 
@@ -224,7 +250,7 @@ mod tests {
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
         let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
         assert!(matches!(
-            load_supervised_split(&path, &hash, &tokenizer, 8),
+            load_supervised_split(&path, &hash, &tokenizer, 8, false),
             Err(InstructionCorpusError::SequenceTooLong { .. })
         ));
         fs::remove_file(path).unwrap();
