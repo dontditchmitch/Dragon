@@ -35,7 +35,7 @@ jobs:
         include:
           - os: windows-latest
             target: windows-x86_64
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             target: linux-x86_64
     runs-on: ${{ matrix.os }}
     steps:
@@ -58,6 +58,18 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
         run: |
           python -c "import os,tomllib; v=tomllib.load(open('Cargo.toml','rb'))['package']['version']; t=os.environ['RELEASE_TAG']; assert t == 'v'+v, f'tag {t!r} does not match Cargo.toml version v{v}'; open(os.environ['GITHUB_OUTPUT'],'a').write('version='+v+'\\n')"
+
+      - name: Configure static MSVC runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "RUSTFLAGS=-C target-feature=+crt-static" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev
 
       - name: Build Dragon and independent updater
         run: cargo build --locked --release --bin dragon --bin dragon-updater
