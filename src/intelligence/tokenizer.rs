@@ -258,6 +258,13 @@ mod tests {
     }
 
     #[test]
+    fn lossy_decoder_handles_incomplete_generated_utf8() {
+        let tokenizer = Tokenizer::train(["Dragon"], 256, 2).unwrap();
+        assert_eq!(tokenizer.decode_lossy(&[0xF0, 0x9F]).unwrap(), "�");
+        assert!(tokenizer.decode(&[0xF0, 0x9F]).is_err());
+    }
+
+    #[test]
     fn refuses_invalid_training_parameters() {
         assert_eq!(Tokenizer::train(["text"], 255, 2).unwrap_err(), TokenizerError::InvalidVocabularySize);
         assert_eq!(Tokenizer::train(["text"], 256, 1).unwrap_err(), TokenizerError::InvalidMinimumFrequency);
