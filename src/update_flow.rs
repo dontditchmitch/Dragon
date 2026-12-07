@@ -5,8 +5,8 @@ use std::{path::{Path,PathBuf}, process::Command};
 use crate::{backup::BackupManager,config::{AppPaths,Settings},memory::Database,updater};
 
 pub fn stage_and_handoff(paths:&AppPaths,settings:&Settings,database:&Database,backups:&BackupManager)->Result<bool>{
-    anyhow::ensure!(!settings.update_manifest_url.trim().is_empty(),"automatic updates enabled but update_manifest_url is empty");
-    anyhow::ensure!(!settings.update_public_key_hex.trim().is_empty(),"automatic updates enabled but update_public_key_hex is empty");
+    anyhow::ensure!(!settings.update_manifest_url.trim().is_empty(),"update requested but update_manifest_url is empty");
+    anyhow::ensure!(!settings.update_public_key_hex.trim().is_empty(),"update requested but update_public_key_hex is empty");
     anyhow::ensure!(["stable","beta","development"].contains(&settings.update_channel.as_str()),"unsupported update channel");
     let manifest=updater::fetch_manifest(&settings.update_manifest_url)?;
     let release=updater::verify_manifest(&manifest,&settings.update_public_key_hex)?;
