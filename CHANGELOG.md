@@ -1,4 +1,7 @@
 ## Unreleased
+- Connect the local dataset-preparation module to the desktop Training page. Users can enter local UTF-8 source paths, provenance/license/language/date metadata, choose an output directory, and explicitly authorize private data before preparation.
+- Export the dataset-preparation API and update the dataset guide and README with the active GUI workflow and its memory/training limitations.
+
 - Add a dedicated Model Training page that explains Dragon's current training readiness and guided workflow from dataset selection through evaluation.
 - Document beginner-friendly hardware-aware presets, plain-language advanced settings, live monitoring, safe pause/resume/stop, checkpoint recovery, privacy safeguards, and explicit model promotion requirements.
 
