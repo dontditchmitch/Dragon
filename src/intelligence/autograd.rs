@@ -118,7 +118,7 @@ pub fn rope_backward(
             for pair in 0..head_dim / 2 {
                 let even = head * head_dim + pair * 2;
                 let odd = even + 1;
-                let angle = absolute as f32 * 10_000.0_f32.powf(-(2 * pair) as f32 / head_dim as f32);
+                let angle = absolute as f32 * 10_000.0_f32.powf(-((2 * pair) as f32) / head_dim as f32);
                 let (sin, cos) = angle.sin_cos();
                 let gx = output_gradient.get(position, even).ok_or(TensorError::InvalidShape)?;
                 let gy = output_gradient.get(position, odd).ok_or(TensorError::InvalidShape)?;
