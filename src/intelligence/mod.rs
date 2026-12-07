@@ -26,8 +26,8 @@ pub use training::{
     TokenBatch, TokenBatcher, TrainingConfig, TrainingError,
 };
 pub use training_runner::{
-    evaluate_corpus, run_training, TrainingMetrics, TrainingRunConfig, TrainingRunError,
-    TrainingRunSummary,
+    evaluate_corpus, run_training, run_training_resumable, TrainingMetrics, TrainingRunConfig,
+    TrainingRunError, TrainingRunSummary,
 };
 pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};
