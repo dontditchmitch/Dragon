@@ -38,6 +38,9 @@ impl UpdateService {
             .spawn(move || {
                 let automatic = settings.auto_update_enabled;
                 let mut check_now = automatic;
+                if !automatic && status_tx.send(UpdateStatus::Disabled).is_err() {
+                    return;
+                }
                 loop {
                     if check_now {
                         check_now = false;
@@ -48,8 +51,6 @@ impl UpdateService {
                         if status_tx.send(status).is_err() {
                             break;
                         }
-                    } else if status_tx.send(UpdateStatus::Disabled).is_err() {
-                        break;
                     }
 
                     let wait = if automatic {
@@ -144,13 +145,21 @@ mod tests {
         // The worker reports NotConfigured without needing an endpoint or network.
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let mut status = UpdateStatus::Disabled;
+        let mut received_result = false;
         while std::time::Instant::now() < deadline {
             service.poll(&mut status);
             if matches!(&status, UpdateStatus::NotConfigured) {
-                return;
+                received_result = true;
+                break;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("manual update check did not report the missing configuration");
+        assert!(received_result, "manual update check did not report the missing configuration");
+
+        // The result must remain visible while the worker waits for another request;
+        // it must not be overwritten by a stale Disabled status.
+        thread::sleep(Duration::from_millis(50));
+        service.poll(&mut status);
+        assert!(matches!(status, UpdateStatus::NotConfigured));
     }
 }
