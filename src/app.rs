@@ -407,7 +407,7 @@ impl DragonApp {
         ui.label("The first integrated training profile is intentionally small for CPU-only and low-memory devices: 512-token maximum vocabulary, 128-token context, 64 hidden dimensions, and 2 Transformer layers.");
         ui.label("For safety, this initial trainer accepts up to 2 MiB of training text and 512 KiB each for validation and test text. It uses bounded disk-backed batches and saves resumable checkpoints every 100 steps.");
         ui.horizontal(|ui| {
-            ui.label("Additional training steps");
+            ui.label("Total training steps");
             ui.add(egui::TextEdit::singleline(&mut self.training_steps).desired_width(100.0));
         });
         let steps = self.training_steps.trim().parse::<u64>().ok()
