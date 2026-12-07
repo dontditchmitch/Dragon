@@ -467,6 +467,7 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
             || model_config.intermediate_size != 128
             || (!restored.progress.run_config_json.is_empty()
                 && Some(&restored.progress.run_config_json) != expected_identity.as_ref())
+            || (restored.progress.optimizer_step > 0 && restored.progress.run_config_json.is_empty())
         { continue; }
         runs.push(TrainingRunInfo {
             run_dir,
@@ -628,12 +629,12 @@ mod tests {
         let test = TokenCorpus::open(run_dir.join("test.tokens")).unwrap();
         let dataset_hash = hex::encode(Sha256::digest(dataset_bytes));
         let model = DecoderModel::new(ModelConfig {
-            vocab_size: tokenizer.vocabulary_size(), context_length: 8,
-            hidden_size: 8, num_layers: 1, num_attention_heads: 2,
-            intermediate_size: 16,
+            vocab_size: tokenizer.vocabulary_size(), context_length: 128,
+            hidden_size: 64, num_layers: 2, num_attention_heads: 4,
+            intermediate_size: 128,
         }, 42).unwrap();
         let optimizer = AdamW::new(TrainingConfig {
-            warmup_steps: 0, total_steps: 20, ..TrainingConfig::default()
+            warmup_steps: 20, total_steps: 20, ..TrainingConfig::default()
         }, model.parameter_count() as usize).unwrap();
         let progress = TrainingProgress {
             optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
