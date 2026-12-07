@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Add explicit reverse-mode gradients for matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU.
+- Add finite-difference checks for the operation-level backward functions; full decoder-block/model gradient composition remains pending.
 - Add native LLM training primitives: stable next-token cross-entropy and logits gradients, sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with serializable optimizer state.
 - Verify the cross-entropy logits derivative against finite differences.
 - Document that full Transformer backpropagation, end-to-end training, model checkpoints, and production inference remain pending.
