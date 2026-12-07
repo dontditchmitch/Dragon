@@ -14,6 +14,7 @@ pub mod training;
 pub mod training_runner;
 pub mod transformer;
 pub mod tokenizer;
+pub mod token_corpus;
 
 pub use dataset::{prepare_dataset, DatasetError, DatasetManifest, DatasetPrepareRequest, DatasetPrepareSummary, DatasetSource};
 pub use checkpoint::{
@@ -33,3 +34,4 @@ pub use training_runner::{
 };
 pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};
+pub use token_corpus::{write_token_corpus, TokenCorpus, TokenCorpusError};
