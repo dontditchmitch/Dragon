@@ -582,7 +582,7 @@ mod tests {
         let tokenizer = Tokenizer::train(["dragon recovery fixture"], 256, 2).unwrap();
         let tokenizer_bytes = serde_json::to_vec_pretty(&tokenizer).unwrap();
         fs::write(run_dir.join("tokenizer.json"), &tokenizer_bytes).unwrap();
-        let dataset_bytes = br#"{\"dataset\":\"fixture\",\"version\":1}"#;
+        let dataset_bytes = br#"{"dataset":"fixture","version":1}"#;
         fs::write(run_dir.join("dataset-manifest.json"), dataset_bytes).unwrap();
         write_token_corpus(run_dir.join("train.tokens"), 0_u32..256).unwrap();
         write_token_corpus(run_dir.join("validation.tokens"), 0_u32..128).unwrap();
