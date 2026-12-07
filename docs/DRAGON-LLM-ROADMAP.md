@@ -99,7 +99,7 @@ Current implementation includes a dependency-free f32 CPU tensor core, RoPE and 
 
 - Create a separately versioned instruction dataset and fine-tuning stage using only Dragon-owned initialized weights.
 - Teach turn structure, tool-call syntax, refusal behavior, uncertainty, and concise responses.
-- Build held-out tests for instruction following, factuality, basic reasoning, and tool-use reliability.
+- Build held-out tests for instruction following, factuality, basic reasoning, and tool-use reliability.\n- Add durable restartable training recovery and an instruction-tuning worker that restores a verified pretrained checkpoint without modifying the source checkpoint.
 - Keep model behavior policy and application-side permissions separate: the model never grants itself operating-system privileges.
 
 ### 5 — Desktop training lifecycle (initial CPU workflow implemented; durable resume and instruction tuning pending)
