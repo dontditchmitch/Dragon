@@ -2,13 +2,14 @@
 //!
 //! This module contains no pretrained weights or external model runtime. It
 //! provides a reproducible tokenizer, validated architecture configuration,
-//! CPU tensor primitives, Transformer blocks, a decoder forward pass, and
-//! reusable training primitives. Transformer backpropagation remains pending.
+//! CPU tensor primitives, Transformer blocks, a decoder forward/backward pass,
+//! and reusable training primitives.
 pub mod autograd;
 pub mod model;
 pub mod model_config;
 pub mod tensor;
 pub mod training;
+pub mod training_runner;
 pub mod transformer;
 pub mod tokenizer;
 
@@ -18,6 +19,10 @@ pub use tensor::{Tensor2D, TensorError};
 pub use training::{
     clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState,
     TokenBatch, TokenBatcher, TrainingConfig, TrainingError,
+};
+pub use training_runner::{
+    evaluate_corpus, run_training, TrainingMetrics, TrainingRunConfig, TrainingRunError,
+    TrainingRunSummary,
 };
 pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};

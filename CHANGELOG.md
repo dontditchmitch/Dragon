@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add a bounded deterministic corpus training runner that repeats sequential token batches for a configured update count.
+- Add capped held-out validation and per-step loss, gradient norm, learning-rate, token-throughput, and elapsed-time metrics.
+- Preserve model errors in runner results and test training progress, validation non-mutation, context limits, and undersized corpora.
+
 - Add a transactional model `train_step` that applies AdamW to the full tied-embedding decoder using the configured learning-rate schedule.
 - Keep model parameters and optimizer moments unchanged when a training update fails; test successful updates and optimizer-state restoration.
 - Export structured training-step results and document that corpus orchestration, validation, and checkpoints remain pending.

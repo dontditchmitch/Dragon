@@ -48,7 +48,7 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Define and validate a versionable model configuration.
 - Keep all model artifacts outside the source repository.
 
-### 1 — Tensor and model implementation (whole-model backward pass implemented; trainer integration pending)
+### 1 — Tensor and model implementation (whole-model backward pass and single-step trainer implemented)
 
 - Choose and document a CPU tensor strategy after benchmark prototypes.
 - Implement deterministic parameter initialization with explicit seeds.
@@ -57,14 +57,14 @@ Parameter estimates are approximate and must be reconciled with the eventual imp
 - Add shape, numerical-stability, causality, and gradient tests.
 - Keep the reference implementation simple and inspectable before optimizing.
 
-Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. An explicit reverse-mode gradient module covers matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU. These derivatives are now composed into a complete pre-norm decoder-block backward pass, including both residual paths and gradients for every block parameter. The complete block input gradient and a query-weight gradient are checked against finite differences. Whole-model loss backpropagation now traverses the final RMSNorm, every decoder block, and the tied output projection; it accumulates the output-side and input-lookup gradients into the shared embedding table. A finite-difference test validates a tied embedding parameter gradient, including a repeated input token. The model returns structured gradients without mutating weights. A single-batch `train_step` now flattens all model parameters/gradients in a stable order, applies the warmup/cosine learning rate and AdamW, and commits model weights plus optimizer moments transactionally. Tests cover parameter updates, optimizer-state restoration, and failed-update non-mutation. Multi-batch corpus orchestration, validation, checkpoint save/restore, and interruption/resume remain pending.
+Current implementation includes a dependency-free f32 CPU tensor core, RoPE and causal multi-head attention, RMSNorm, SwiGLU, deterministic decoder-block initialization, and a complete decoder forward pass that returns per-position vocabulary logits. The model has a conservative 128-million-parameter reference ceiling. This is untrained random initialization; it is not a useful language model and is not connected to the Assistant chat UI. Training primitives include stable next-token cross-entropy with logits derivatives, deterministic sequential token batching, global gradient clipping, warmup/cosine learning-rate scheduling, and AdamW with restorable moment state. An explicit reverse-mode gradient module covers matrix multiplication, learned-scale RMSNorm, RoPE, causal multi-head attention, and SwiGLU. These derivatives are now composed into a complete pre-norm decoder-block backward pass, including both residual paths and gradients for every block parameter. The complete block input gradient and a query-weight gradient are checked against finite differences. Whole-model loss backpropagation now traverses the final RMSNorm, every decoder block, and the tied output projection; it accumulates the output-side and input-lookup gradients into the shared embedding table. A finite-difference test validates a tied embedding parameter gradient, including a repeated input token. The model returns structured gradients without mutating weights. A single-batch `train_step` now flattens all model parameters/gradients in a stable order, applies the warmup/cosine learning rate and AdamW, and commits model weights plus optimizer moments transactionally. Tests cover parameter updates, optimizer-state restoration, and failed-update non-mutation. The corpus runner now repeats deterministic sequential batches up to a configured step limit, emits per-step loss/gradient/LR/throughput metrics, and performs bounded held-out validation without updating optimizer state. Corpus file streaming, checkpoint save/restore, and interruption/resume remain pending.
 
-### 2 — Training engine (single-batch optimizer update implemented; corpus trainer and checkpointing pending)
+### 2 — Training engine (bounded corpus runner and validation implemented; checkpointing pending)
 
-- Add deterministic corpus-level training orchestration, validation, checkpoint save/restore, and interruption/resume.
-- Add optimizer state, gradient clipping, learning-rate schedule, batching, and validation.
-- Add deterministic checkpoint save/restore, including optimizer and RNG state.
-- Support interruption and resume without silently resetting training progress.
+- Add bounded local corpus file streaming and deterministic run metadata.
+- Add deterministic checkpoint save/restore, including model weights, optimizer state, run progress, dataset-manifest hash, tokenizer hash, seed, and code revision.
+- Support atomic checkpoint writes, compatibility validation, and malformed/partial checkpoint rejection.
+- Support interruption and resume without silently resetting training progress; keep checkpoint and corpus artifacts outside Git.
 - Report tokens/second, loss, validation loss, memory use, and elapsed time.
 
 ### 3 — Data pipeline
