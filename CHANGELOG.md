@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add versioned local training checkpoints for model configuration and weights, AdamW configuration and moments, training progress, tokenizer and dataset-manifest fingerprints, code revision, and timestamp.
+- Verify checkpoint payload integrity and compatibility, reject malformed/non-finite state, bound file size, and use synced temporary writes with a previous-checkpoint backup.
+- Add checkpoint round-trip, fingerprint-mismatch, and truncated-file tests; runner-level resume, periodic saves, graceful interruption, and resumed-run equivalence remain pending.
+
 - Add a bounded deterministic corpus training runner that repeats sequential token batches for a configured update count.
 - Add capped held-out validation and per-step loss, gradient norm, learning-rate, token-throughput, and elapsed-time metrics.
 - Preserve model errors in runner results and test training progress, validation non-mutation, context limits, and undersized corpora.
@@ -25,7 +29,7 @@
 - Add Dragon's first complete decoder-only Transformer forward pass with deterministic initialization, tied embeddings, per-position logits, and greedy next-token selection.
 - Enforce a conservative reference-model parameter ceiling and validate token IDs, empty inputs, and context bounds before inference.
 - Keep the untrained reference model separate from the Assistant UI; training, checkpoint loading, and useful generation are not yet available.
-- Extend decoder tests for finite logits, reproducibility, causal prefix invariance, greedy token bounds, invalid inputs, context overflow, and model-size limits.
+- Extend decoder tests for finite logits, reproducibility, causality, greedy token bounds, invalid inputs, context overflow, and model-size limits.
 
 ## Unreleased
 - Begin Dragon's from-scratch LLM program with a deterministic byte-level BPE tokenizer and validated decoder-only Transformer configuration; no pretrained weights or external model runtime are used by these foundations.
