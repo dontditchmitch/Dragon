@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Add non-blocking background update discovery with six-hour polling when enabled, manual checks, channel/platform/minimum-version validation, and an in-app update status.
+- Add explicit in-app download, signature/hash verification, pre-install backup, and restart handoff through the independent updater; automatic checks remain opt-in and installs require user confirmation.
+
 - Add compact binary checkpoints for model weights and AdamW moments, with versioned metadata, streaming SHA-256 integrity verification, tokenizer/dataset compatibility checks, finite-state validation, backup-aware replacement, and automatic fallback when the primary checkpoint is invalid.
 - Add resumable corpus training from an exact deterministic batch cursor, periodic checkpoint callbacks, and graceful stop handling between optimizer steps.
 - Verify checkpoint round trips, corruption/truncation rejection, backup retention, and exact equivalence between interrupted/resumed and uninterrupted training.
