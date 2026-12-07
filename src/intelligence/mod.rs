@@ -4,6 +4,7 @@
 //! provides a reproducible tokenizer, validated architecture configuration,
 //! CPU tensor primitives, Transformer blocks, a decoder forward pass, and
 //! reusable training primitives. Transformer backpropagation remains pending.
+pub mod autograd;
 pub mod model;
 pub mod model_config;
 pub mod tensor;
