@@ -180,7 +180,7 @@ impl Tokenizer {
         String::from_utf8(bytes).map_err(|_| TokenizerError::InvalidUtf8)
     }
 
-    pub fn vocabulary_size(&self) -> usize {
+    /// Decode generated token bytes without failing on an incomplete UTF-8 tail.\n    /// This is intended for streaming/generation output; artifact validation\n    /// and ordinary round-trip decoding should continue to use decode().\n    pub fn decode_lossy(&self, tokens: &[u32]) -> Result<String, TokenizerError> {\n        self.validate()?;\n        let mut bytes = Vec::new();\n        for token in tokens {\n            let piece = self.vocabulary.get(*token as usize)\n                .ok_or(TokenizerError::InvalidTokenId(*token))?;\n            bytes.extend_from_slice(piece);\n        }\n        Ok(String::from_utf8_lossy(&bytes).into_owned())\n    }\n\n    pub fn vocabulary_size(&self) -> usize {
         self.vocabulary.len()
     }
 
