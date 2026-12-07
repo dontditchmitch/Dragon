@@ -105,8 +105,6 @@ jobs:
       RELEASE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'stable' }}
       MINIMUM_SUPPORTED_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.minimum_supported_version || vars.DRAGON_MINIMUM_SUPPORTED_VERSION }}
       PUBLIC_RELEASE_REPOSITORY: ${{ vars.DRAGON_RELEASE_REPOSITORY }}
-      DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
-      DRAGON_RELEASES_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
     steps:
       - name: Check out release source
         uses: actions/checkout@v4
@@ -128,9 +126,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
+          DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
         run: |
           test -n "$PUBLIC_RELEASE_REPOSITORY" || { echo "::error::Set repository variable DRAGON_RELEASE_REPOSITORY to a PUBLIC owner/name release repository."; exit 1; }
-          test -n "$DRAGON_RELEASES_TOKEN" || { echo "::error::Set repository secret DRAGON_RELEASES_TOKEN with contents-write access to the public release repository."; exit 1; }
+          test -n "$GH_TOKEN" || { echo "::error::Set repository secret DRAGON_RELEASES_TOKEN with contents-write access to the public release repository."; exit 1; }
           test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Set repository secret DRAGON_UPDATE_SIGNING_KEY_HEX to the 32-byte Ed25519 private seed."; exit 1; }
           test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Set DRAGON_MINIMUM_SUPPORTED_VERSION (or provide the workflow-dispatch input)."; exit 1; }
           visibility=$(gh api "repos/$PUBLIC_RELEASE_REPOSITORY" --jq .visibility)
@@ -145,6 +144,8 @@ jobs:
 
       - name: Create signed per-platform manifests
         shell: bash
+        env:
+          DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           python scripts/create_update_manifests.py \
