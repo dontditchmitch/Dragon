@@ -22,6 +22,8 @@ identity.toml
 *.key
 *.p12
 *.pfx
+dragon-update-signing-key.hex
+*.ed25519-seed
 .env
 .env.*
 !.env.example

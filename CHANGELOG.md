@@ -2,6 +2,9 @@
 
 - Add non-blocking background update discovery with six-hour polling when enabled, manual checks, channel/platform/minimum-version validation, and an in-app update status.
 - Add explicit in-app download, signature/hash verification, pre-install backup, and restart handoff through the independent updater; automatic checks remain opt-in and installs require user confirmation.
+- Add a Windows/Linux release workflow that builds bootstrap bundles, creates target-specific signed manifests, and publishes only binaries/manifests to a configured public release repository.
+- Add local Ed25519 key generation, manifest signing tooling, signing tests, and a guide that keeps the private seed out of source control and client configuration.
+- Fix manual update status retention so a completed check remains visible instead of being overwritten by the initial disabled state.
 
 - Add compact binary checkpoints for model weights and AdamW moments, with versioned metadata, streaming SHA-256 integrity verification, tokenizer/dataset compatibility checks, finite-state validation, backup-aware replacement, and automatic fallback when the primary checkpoint is invalid.
 - Add resumable corpus training from an exact deterministic batch cursor, periodic checkpoint callbacks, and graceful stop handling between optimizer steps.

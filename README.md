@@ -10,7 +10,8 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 - Startup diagnostics and crash-report logging.
 - Automatic local database/configuration backups with integrity checking and retention.
 - IPv4 UDP LAN discovery for installations sharing the same `dragon_id` (UDP port 45872), with live peer-count refresh, visible beacon-send errors, and stricter beacon validation.
-- Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, and a local cache for verified artifacts.
+- Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, a local cache for verified artifacts, background update discovery, and explicit user-approved installation through the independent updater.
+- A Windows/Linux signed release pipeline that publishes platform bootstrap bundles and target-specific manifests to a configured public release repository; see [release publishing](docs/RELEASE-PUBLISHING.md).
 - Windows PowerShell and Linux build-and-launch scripts.
 
 ## Dragon's own language model
