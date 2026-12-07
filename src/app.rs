@@ -54,6 +54,23 @@ impl DragonApp {
         }
     }
 
+    fn models_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Dragon Native Models");
+        ui.label(format!("Assistant backend: {}", self.assistant.model_name()));
+        ui.add_space(8.0);
+        ui.heading("Active model artifacts");
+        ui.monospace("data/models/active/");
+        ui.label("Dragon loads a model only when all three files are present and their fingerprints match:");
+        ui.label("• tokenizer.json — Dragon byte-BPE tokenizer");
+        ui.label("• dataset-manifest.json — exact training dataset manifest");
+        ui.label("• model.ckpt — integrity-checked native checkpoint");
+        ui.add_space(8.0);
+        ui.label("The checkpoint must have been trained with the matching tokenizer and dataset manifest. A missing or invalid artifact is never replaced with random weights or a remote model.");
+        ui.label("For low-memory systems, active inference checkpoints are limited to approximately 400 MiB on disk. Generation currently uses deterministic greedy decoding and is capped at 128 tokens.");
+        ui.add_space(8.0);
+        ui.label("If no trained model is installed, the Assistant remains available as a conversation/history interface and reports that no model is configured.");
+    }
+
     fn updates_page(&mut self, ui: &mut egui::Ui) {
         self.update_service.poll(&mut self.update_status);
         ui.heading("Dragon Updates");
@@ -449,7 +466,7 @@ impl eframe::App for DragonApp {
                         ui.label("No automatic Main Body promotion is performed. This node remains standalone until the consensus layer is implemented.");
                     },
                     Page::Files => Self::placeholder(ui, "Files & Server", "The local file server, shared folders, and access controls will appear here."),
-                    Page::Models => Self::placeholder(ui, "Models", "Local GGUF model discovery, configuration, and memory budgeting will appear here."),
+                    Page::Models => self.models_page(ui),
                     Page::Health => {
                         ui.heading("System Health & Recovery");
                         ui.label(format!("Diagnostic events recorded: {}", self.database.diagnostic_count().unwrap_or(0)));
