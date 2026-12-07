@@ -40,6 +40,7 @@ impl UpdateService {
                 let mut check_now = automatic;
                 loop {
                     if check_now {
+                        check_now = false;
                         if status_tx.send(UpdateStatus::Checking).is_err() {
                             break;
                         }
