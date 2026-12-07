@@ -330,6 +330,7 @@ fn train_and_evaluate(
             .map_err(|error| format!("could not write initial recovery checkpoint: {error}"))?;
     }
     let remaining_steps = run_manifest.max_steps.saturating_sub(progress.optimizer_step);
+    let mut tokens_per_second = 0.0;
     if remaining_steps > 0 {
         let run_config = TrainingRunConfig {
             batch_size: 1,
@@ -369,6 +370,7 @@ fn train_and_evaluate(
             },
             |metrics| { let _ = events.send(TrainingEvent::Progress(metrics.clone())); },
         ).map_err(|error| error.to_string())?;
+        tokens_per_second = summary.tokens_per_second;
 
         if summary.stopped_early {
             update_run_status(run_dir, "interrupted")?;
@@ -405,7 +407,7 @@ fn train_and_evaluate(
         steps: progress.optimizer_step,
         validation_loss,
         test_loss,
-        tokens_per_second: 0.0,
+        tokens_per_second,
     });
     Ok(())
 }
