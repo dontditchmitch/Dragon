@@ -275,3 +275,60 @@ pub fn open_temp_database() -> Database {
     database.initialize().expect("initialize in-memory test database");
     database
 }
+
+#[cfg(test)]
+mod conversation_store_tests {
+    use super::*;
+    use std::{thread, time::Duration};
+
+    #[test]
+    fn messages_round_trip_oldest_first_and_limit_keeps_the_newest() {
+        let database = open_temp_database();
+        let origin = Uuid::new_v4();
+        let conversation = database.create_conversation("test").unwrap();
+        database.add_message(conversation, origin, "user", "first").unwrap();
+        database.add_message(conversation, origin, "assistant", "second").unwrap();
+        database.add_message(conversation, origin, "user", "third").unwrap();
+        let all = database.load_messages(conversation, 10).unwrap();
+        let contents: Vec<&str> = all.iter().map(|(_, content)| content.as_str()).collect();
+        assert_eq!(contents, ["first", "second", "third"]);
+        assert_eq!(all[1].0, "assistant");
+        let recent = database.load_messages(conversation, 2).unwrap();
+        let contents: Vec<&str> = recent.iter().map(|(_, content)| content.as_str()).collect();
+        assert_eq!(contents, ["second", "third"]);
+    }
+
+    #[test]
+    fn latest_conversation_follows_activity() {
+        let database = open_temp_database();
+        assert!(database.latest_conversation().unwrap().is_none());
+        let older = database.create_conversation("older").unwrap();
+        thread::sleep(Duration::from_millis(5));
+        let newer = database.create_conversation("newer").unwrap();
+        assert_eq!(database.latest_conversation().unwrap(), Some(newer));
+        thread::sleep(Duration::from_millis(5));
+        database.add_message(older, Uuid::new_v4(), "user", "bump").unwrap();
+        assert_eq!(database.latest_conversation().unwrap(), Some(older));
+    }
+
+    #[test]
+    fn rejects_unknown_roles_and_missing_conversations() {
+        let database = open_temp_database();
+        let conversation = database.create_conversation("test").unwrap();
+        assert!(database.add_message(conversation, Uuid::new_v4(), "tool", "x").is_err());
+        assert!(database.add_message(Uuid::new_v4(), Uuid::new_v4(), "user", "x").is_err());
+        assert!(database.load_messages(conversation, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_message_removes_only_that_message() {
+        let database = open_temp_database();
+        let origin = Uuid::new_v4();
+        let conversation = database.create_conversation("test").unwrap();
+        database.add_message(conversation, origin, "user", "keep").unwrap();
+        let dropped = database.add_message(conversation, origin, "user", "drop").unwrap();
+        database.delete_message(dropped).unwrap();
+        let remaining = database.load_messages(conversation, 10).unwrap();
+        assert_eq!(remaining, vec![("user".to_string(), "keep".to_string())]);
+    }
+}
