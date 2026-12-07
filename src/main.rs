@@ -15,6 +15,7 @@ mod peer_security;
 mod updater;
 mod update_cache;
 mod update_flow;
+mod update_service;
 
 use anyhow::Context;
 fn main() -> anyhow::Result<()> {
@@ -43,7 +44,8 @@ fn main() -> anyhow::Result<()> {
     if let Err(error)=node.start_discovery(identity.clone()){let message=format!("{error:#}");let _=database.record_diagnostic("warning","network","Local discovery could not start",Some(&message));tracing::warn!(error=%message,"local discovery unavailable");}
     tracing::info!(dragon_id=%identity.dragon_id,instance_id=%identity.instance_id,hostname=%identity.hostname,"Dragon initialized");
     let assistant=assistant::Assistant::new(&database,identity.instance_id,std::sync::Arc::new(assistant::NoModel)).context("start assistant worker")?;
-    let app=app::DragonApp::new(identity,hardware,node,database,settings,peer_security,assistant);
+    let update_service=update_service::UpdateService::start(settings.clone());
+    let app=app::DragonApp::new(identity,hardware,node,database,settings,peer_security,assistant,update_service);
     eframe::run_native("Dragon",eframe::NativeOptions::default(),Box::new(move |_cc|{
         acknowledge_update_startup();Ok(Box::new(app))
     })).map_err(|error|anyhow::anyhow!("Failed to start Dragon desktop interface: {error:?}"))?;
