@@ -75,7 +75,7 @@ impl DragonApp {
             if ui.add_enabled(configured, egui::Button::new("Check now")).clicked() {
                 check_now = true;
             }
-            if matches!(self.update_status, UpdateStatus::Available(_))
+            if matches!(&self.update_status, UpdateStatus::Available(_))
                 && ui.button("Download, verify & restart").clicked()
             {
                 apply_now = true;
