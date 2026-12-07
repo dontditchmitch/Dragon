@@ -14,7 +14,10 @@ pub mod training_runner;
 pub mod transformer;
 pub mod tokenizer;
 
-pub use checkpoint::{load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointError, CheckpointMetadata, RestoredTrainingState, TrainingProgress};
+pub use checkpoint::{
+    load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata,
+    RestoredTrainingState, TrainingProgress,
+};
 pub use model::{DecoderModel, DecoderModelGradients, ModelError, TrainingStepResult, MAX_REFERENCE_MODEL_PARAMETERS};
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use tensor::{Tensor2D, TensorError};
