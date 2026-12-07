@@ -8,7 +8,7 @@ use super::{
     autograd::rms_norm_scaled_backward,
     model_config::{ModelConfig, ModelConfigError},
     tensor::{Tensor2D, TensorError},
-    training::{cross_entropy_with_gradients, TrainingError},
+    training::{cross_entropy_with_gradients, AdamW, TrainingError},
     transformer::{rms_norm_scaled, TransformerBlockGradients, TransformerBlockWeights},
 };
 use std::{cmp::Ordering, fmt};
@@ -70,6 +70,15 @@ impl From<TrainingError> for ModelError {
     fn from(error: TrainingError) -> Self {
         Self::Training(error)
     }
+}
+
+/// Summary returned after one successful optimizer-backed model update.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrainingStepResult {
+    pub loss: f32,
+    pub gradient_norm: f32,
+    pub learning_rate: f32,
+    pub optimizer_step: u64,
 }
 
 /// Gradients for the model's tied embedding table, final normalization,
@@ -357,6 +366,113 @@ impl DecoderModel {
         }))
     }
 
+    /// Apply one transactional AdamW update using this model's own gradients.
+    ///
+    /// Parameters and optimizer state are staged on copies and committed only
+    /// after the optimizer step succeeds, preventing a failed update from
+    /// leaving partially modified model weights or moments.
+    pub fn train_step(
+        &mut self,
+        token_ids: &[u32],
+        target_ids: &[u32],
+        position_offset: usize,
+        optimizer: &mut AdamW,
+    ) -> Result<TrainingStepResult, ModelError> {
+        let (loss, model_gradients) = self.loss_and_backward(token_ids, target_ids, position_offset)?;
+        let mut parameters = self.flatten_parameters();
+        let mut gradients = self.flatten_gradients(&model_gradients);
+        if parameters.len() != self.parameter_count as usize {
+            return Err(ModelError::Training(TrainingError::StateLengthMismatch {
+                expected: self.parameter_count as usize,
+                actual: parameters.len(),
+            }));
+        }
+        if gradients.len() != parameters.len() {
+            return Err(ModelError::Training(TrainingError::StateLengthMismatch {
+                expected: parameters.len(),
+                actual: gradients.len(),
+            }));
+        }
+
+        let mut candidate_optimizer = optimizer.clone();
+        let learning_rate = candidate_optimizer.config()
+            .learning_rate_at(candidate_optimizer.state().step);
+        let gradient_norm = candidate_optimizer.step(&mut parameters, &mut gradients, learning_rate)?;
+
+        // Length is checked before any parameter mutation; copying fixed-size
+        // slices cannot fail after this point.
+        self.copy_parameters_from_flat(&parameters)?;
+        let optimizer_step = candidate_optimizer.state().step;
+        *optimizer = candidate_optimizer;
+        Ok(TrainingStepResult { loss, gradient_norm, learning_rate, optimizer_step })
+    }
+
+    fn flatten_parameters(&self) -> Vec<f32> {
+        let mut values = Vec::with_capacity(self.parameter_count as usize);
+        values.extend_from_slice(self.token_embeddings.as_slice());
+        values.extend_from_slice(&self.final_norm);
+        for block in &self.blocks {
+            values.extend_from_slice(&block.attention_norm);
+            values.extend_from_slice(block.query.as_slice());
+            values.extend_from_slice(block.key.as_slice());
+            values.extend_from_slice(block.value.as_slice());
+            values.extend_from_slice(block.attention_output.as_slice());
+            values.extend_from_slice(&block.feed_forward_norm);
+            values.extend_from_slice(block.gate.as_slice());
+            values.extend_from_slice(block.up.as_slice());
+            values.extend_from_slice(block.down.as_slice());
+        }
+        values
+    }
+
+    fn flatten_gradients(&self, gradients: &DecoderModelGradients) -> Vec<f32> {
+        let mut values = Vec::with_capacity(self.parameter_count as usize);
+        values.extend_from_slice(gradients.token_embeddings.as_slice());
+        values.extend_from_slice(&gradients.final_norm);
+        for block in &gradients.blocks {
+            values.extend_from_slice(&block.attention_norm);
+            values.extend_from_slice(block.query.as_slice());
+            values.extend_from_slice(block.key.as_slice());
+            values.extend_from_slice(block.value.as_slice());
+            values.extend_from_slice(block.attention_output.as_slice());
+            values.extend_from_slice(&block.feed_forward_norm);
+            values.extend_from_slice(block.gate.as_slice());
+            values.extend_from_slice(block.up.as_slice());
+            values.extend_from_slice(block.down.as_slice());
+        }
+        values
+    }
+
+    fn copy_parameters_from_flat(&mut self, values: &[f32]) -> Result<(), ModelError> {
+        if values.len() != self.parameter_count as usize {
+            return Err(ModelError::Training(TrainingError::StateLengthMismatch {
+                expected: self.parameter_count as usize,
+                actual: values.len(),
+            }));
+        }
+        let mut cursor = 0usize;
+        copy_slice(self.token_embeddings.data_mut(), values, &mut cursor)?;
+        copy_slice(&mut self.final_norm, values, &mut cursor)?;
+        for block in &mut self.blocks {
+            copy_slice(&mut block.attention_norm, values, &mut cursor)?;
+            copy_slice(block.query.data_mut(), values, &mut cursor)?;
+            copy_slice(block.key.data_mut(), values, &mut cursor)?;
+            copy_slice(block.value.data_mut(), values, &mut cursor)?;
+            copy_slice(block.attention_output.data_mut(), values, &mut cursor)?;
+            copy_slice(&mut block.feed_forward_norm, values, &mut cursor)?;
+            copy_slice(block.gate.data_mut(), values, &mut cursor)?;
+            copy_slice(block.up.data_mut(), values, &mut cursor)?;
+            copy_slice(block.down.data_mut(), values, &mut cursor)?;
+        }
+        if cursor != values.len() {
+            return Err(ModelError::Training(TrainingError::StateLengthMismatch {
+                expected: cursor,
+                actual: values.len(),
+            }));
+        }
+        Ok(())
+    }
+
     /// Select the highest-logit token at the final sequence position.
     /// Sampling strategies are intentionally kept outside this reference core.
     pub fn greedy_next_token(
@@ -377,6 +493,19 @@ impl DecoderModel {
         }
         Ok(best_index as u32)
     }
+}
+
+fn copy_slice(destination: &mut [f32], source: &[f32], cursor: &mut usize) -> Result<(), ModelError> {
+    let end = cursor.checked_add(destination.len()).ok_or(ModelError::AllocationSizeOverflow)?;
+    if end > source.len() {
+        return Err(ModelError::Training(TrainingError::StateLengthMismatch {
+            expected: end,
+            actual: source.len(),
+        }));
+    }
+    destination.copy_from_slice(&source[*cursor..end]);
+    *cursor = end;
+    Ok(())
 }
 
 /// Small deterministic generator used only for reproducible initialization.
@@ -489,6 +618,50 @@ mod tests {
         });
         let analytic = gradients.token_embeddings.get(1, 0).unwrap();
         assert!((numeric - analytic).abs() < 2e-3, "numeric={numeric}, analytic={analytic}");
+    }
+
+    #[test]
+    fn optimizer_backed_train_step_updates_model_and_restorable_state() {
+        use super::super::training::TrainingConfig;
+
+        let mut model = DecoderModel::new(small_config(), 83).unwrap();
+        let parameter_count = model.parameter_count() as usize;
+        let mut config = TrainingConfig::default();
+        config.learning_rate = 1e-3;
+        config.warmup_steps = 0;
+        config.total_steps = 20;
+        let mut optimizer = AdamW::new(config.clone(), parameter_count).unwrap();
+        let before = model.token_embeddings.as_slice().to_vec();
+        let result = model.train_step(&[1, 2, 1], &[2, 1, 3], 0, &mut optimizer).unwrap();
+
+        assert!(result.loss.is_finite() && result.loss > 0.0);
+        assert!(result.gradient_norm.is_finite());
+        assert!(result.learning_rate > 0.0);
+        assert_eq!(result.optimizer_step, 1);
+        assert_eq!(optimizer.state().step, 1);
+        assert_ne!(before, model.token_embeddings.as_slice());
+
+        let restored = AdamW::from_state(config, optimizer.state().clone(), parameter_count).unwrap();
+        assert_eq!(restored.state().step, 1);
+        assert_eq!(restored.state().first_moment, optimizer.state().first_moment);
+    }
+
+    #[test]
+    fn failed_optimizer_update_does_not_mutate_model_or_optimizer() {
+        use super::super::training::TrainingConfig;
+
+        let mut model = DecoderModel::new(small_config(), 89).unwrap();
+        let parameter_count = model.parameter_count() as usize;
+        let config = TrainingConfig::default();
+        let mut optimizer = AdamW::new(config, parameter_count - 1).unwrap();
+        let before = model.token_embeddings.as_slice().to_vec();
+        let state_before = optimizer.state().clone();
+        assert!(matches!(
+            model.train_step(&[1, 2], &[2, 3], 0, &mut optimizer),
+            Err(ModelError::Training(TrainingError::StateLengthMismatch { .. }))
+        ));
+        assert_eq!(before, model.token_embeddings.as_slice());
+        assert_eq!(state_before, *optimizer.state());
     }
 
     #[test]
