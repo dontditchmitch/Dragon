@@ -1,9 +1,6 @@
 name: Dragon Signed Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -42,7 +39,7 @@ jobs:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ inputs.release_tag }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -55,7 +52,7 @@ jobs:
       - name: Validate release tag
         id: meta
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           python -c "import os,tomllib; v=tomllib.load(open('Cargo.toml','rb'))['package']['version']; t=os.environ['RELEASE_TAG']; assert t == 'v'+v, f'tag {t!r} does not match Cargo.toml version v{v}'; open(os.environ['GITHUB_OUTPUT'],'a').write('version='+v+'\\n')"
 
@@ -118,9 +115,9 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-      RELEASE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'stable' }}
-      MINIMUM_SUPPORTED_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.minimum_supported_version || vars.DRAGON_MINIMUM_SUPPORTED_VERSION }}
+      RELEASE_TAG: ${{ inputs.release_tag_name }}
+      RELEASE_CHANNEL: ${{ inputs.channel }}
+      MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
       PUBLIC_RELEASE_REPOSITORY: ${{ vars.DRAGON_RELEASE_REPOSITORY }}
     steps:
       - name: Check out release source
