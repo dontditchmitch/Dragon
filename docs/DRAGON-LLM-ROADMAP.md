@@ -95,11 +95,14 @@ Current implementation includes a dependency-free f32 CPU tensor core, RoPE and 
 - Track training loss and held-out validation loss; detect divergence and overfitting.
 - Do not infer knowledge or reasoning ability from a falling training loss alone.
 
-### 5 — Assistant behavior
+### 5 — Assistant behavior (instruction dataset foundation implemented; fine-tuning pending)
 
-- Create a separately versioned instruction dataset and fine-tuning stage using only Dragon-owned initialized weights.
+- Prepare explicit JSONL instruction/response examples with provenance, license, language, source IDs, duplicate filtering, and private-data authorization.
+- Deterministically isolate source IDs across train/validation/test splits and emit SHA-256 hashes plus a versioned manifest. This is a data-preparation foundation only; it does not yet update model weights.
+- Create a separately versioned instruction fine-tuning stage using only Dragon-owned initialized weights.
 - Teach turn structure, tool-call syntax, refusal behavior, uncertainty, and concise responses.
 - Build held-out tests for instruction following, factuality, basic reasoning, and tool-use reliability.
+- Add durable restartable training recovery and an instruction-tuning worker that restores a verified pretrained checkpoint without modifying the source checkpoint.
 - Keep model behavior policy and application-side permissions separate: the model never grants itself operating-system privileges.
 
 ### 5 — Desktop training lifecycle (initial CPU workflow implemented; durable resume and instruction tuning pending)
