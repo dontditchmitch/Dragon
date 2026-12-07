@@ -1,5 +1,6 @@
 ## Unreleased
 - Add native Assistant inference through Dragon's own autoregressive Transformer: verified tokenizer, dataset-manifest, and checkpoint loading; greedy next-token generation; bounded prompt/context handling; cooperative cancellation; and a 128-token generation cap.
+- Add a final-position-only logits path so generation avoids allocating the full sequence-by-vocabulary logits matrix on every token; verify it matches the last row of the reference forward pass.
 - Load only explicitly staged artifacts from data/models/active. Reject incomplete, corrupt, mismatched, or oversized artifacts; never substitute random weights or remote inference. If no model is installed, preserve the usable conversation UI and report that no model is configured.
 - Add a Native Models page describing the active artifact contract and low-memory checkpoint limit, plus tests for native checkpoint loading, generation bounds, incomplete artifacts, and lossy UTF-8 decoding.
 - Fix: assistant replies are collected every frame, so navigating away from the Assistant page cannot leave a finished reply unsaved.
