@@ -47,6 +47,11 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Set up Python for release metadata
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Validate release tag
         id: meta
         env:
@@ -68,7 +73,7 @@ jobs:
           New-Item -ItemType Directory -Force $bundle | Out-Null
           Copy-Item target/release/dragon.exe "dist/dragon-$env:VERSION-windows-x86_64.exe"
           Copy-Item target/release/dragon-updater.exe "dist/dragon-updater-windows-x86_64.exe"
-          Copy-Item target/release/dragon.exe, target/release/dragon-updater.exe, README.md, docs/UPDATER-BOOTSTRAP.md, Launch-Dragon.cmd $bundle
+          Copy-Item target/release/dragon.exe, target/release/dragon-updater.exe, README.md, docs/UPDATER-BOOTSTRAP.md $bundle
           Compress-Archive -Path "$bundle/*" -DestinationPath "dist/dragon-$env:VERSION-windows-x86_64-bootstrap.zip"
           Remove-Item -Recurse -Force dist/bootstrap
 
@@ -126,11 +131,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
-          DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
         run: |
           test -n "$PUBLIC_RELEASE_REPOSITORY" || { echo "::error::Set repository variable DRAGON_RELEASE_REPOSITORY to a PUBLIC owner/name release repository."; exit 1; }
           test -n "$GH_TOKEN" || { echo "::error::Set repository secret DRAGON_RELEASES_TOKEN with contents-write access to the public release repository."; exit 1; }
-          test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Set repository secret DRAGON_UPDATE_SIGNING_KEY_HEX to the 32-byte Ed25519 private seed."; exit 1; }
           test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Set DRAGON_MINIMUM_SUPPORTED_VERSION (or provide the workflow-dispatch input)."; exit 1; }
           visibility=$(gh api "repos/$PUBLIC_RELEASE_REPOSITORY" --jq .visibility)
           test "$visibility" = "public" || { echo "::error::Release repository must be public because Dragon clients do not send GitHub credentials."; exit 1; }
@@ -147,6 +150,7 @@ jobs:
         env:
           DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
         run: |
+          test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Set repository secret DRAGON_UPDATE_SIGNING_KEY_HEX to the 32-byte Ed25519 private seed."; exit 1; }
           VERSION="${RELEASE_TAG#v}"
           python scripts/create_update_manifests.py \
             --version "$VERSION" \
