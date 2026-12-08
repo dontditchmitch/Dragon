@@ -1,9 +1,9 @@
 //! Assistant foundation: conversation state, a model-agnostic interface, and a
 //! bounded inference queue.
 //!
-//! No language model is bundled or loadable yet. The only backend is [`NoModel`],
-//! which reports that plainly instead of pretending to answer. Dragon's native
-//! from-scratch inference engine will implement [`LanguageModel`].
+//! No language model is bundled. When no promoted model is installed (or it
+//! fails to load) the backend is [`NoModel`], which reports that plainly instead
+//! of pretending to answer. Dragon's native engine implements [`LanguageModel`].
 use crate::memory::Database;
 use anyhow::{bail, Context, Result};
 use std::{
@@ -107,16 +107,37 @@ pub trait LanguageModel: Send + Sync {
     fn generate(&self, request: &GenerationRequest) -> Result<String>;
 }
 
-/// Honest placeholder used until a real model backend exists.
-pub struct NoModel;
+/// Honest placeholder used when no usable model is installed. It carries the
+/// reason so the user is told what is actually wrong.
+pub struct NoModel {
+    reason: String,
+}
+
+impl NoModel {
+    /// No model has been promoted yet.
+    pub fn not_installed() -> Self {
+        Self {
+            reason: "No local model is installed yet. Train a model on the Training page and promote it, then restart Dragon.".into(),
+        }
+    }
+
+    /// A model is installed but could not be loaded.
+    pub fn load_failed(error: impl std::fmt::Display) -> Self {
+        Self {
+            reason: format!(
+                "No local model is available: the installed model could not be loaded ({error}). See Health diagnostics."
+            ),
+        }
+    }
+}
 
 impl LanguageModel for NoModel {
     fn name(&self) -> &str {
-        "none (no local model configured)"
+        "none (no local model available)"
     }
 
     fn generate(&self, _request: &GenerationRequest) -> Result<String> {
-        bail!("No local model is configured yet. Local model loading is planned for a later release.")
+        bail!("{}", self.reason)
     }
 }
 
@@ -548,12 +569,21 @@ mod tests {
     #[test]
     fn no_model_reports_clearly_and_keeps_the_user_message() {
         let database = crate::memory::open_temp_database();
-        let mut assistant = Assistant::new(&database, Uuid::new_v4(), Arc::new(NoModel)).unwrap();
+        let mut assistant = Assistant::new(&database, Uuid::new_v4(), Arc::new(NoModel::not_installed())).unwrap();
         assistant.send(&database, "anyone there?").unwrap();
         wait_until_idle(&mut assistant, &database);
         assert!(!assistant.is_busy());
         assert!(assistant.notice.as_deref().unwrap_or("").contains("No local model"));
         assert_eq!(assistant.messages.len(), 1);
+    }
+
+    #[test]
+    fn no_model_explains_why_it_is_unavailable() {
+        let request = GenerationRequest::new(Vec::new(), 8);
+        let missing = NoModel::not_installed().generate(&request).unwrap_err().to_string();
+        assert!(missing.contains("not installed") || missing.contains("is installed yet"));
+        let broken = NoModel::load_failed("bad checkpoint").generate(&request).unwrap_err().to_string();
+        assert!(broken.contains("could not be loaded") && broken.contains("bad checkpoint"));
     }
 
     #[test]

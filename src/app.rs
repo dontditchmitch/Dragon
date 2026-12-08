@@ -261,12 +261,16 @@ impl DragonApp {
     /// deliberately disabled until token streaming and evaluation are integrated.
     fn poll_training(&mut self) {
         let mut received = Vec::new();
+        let mut worker_gone = false;
         if let Some(job) = &self.training_job {
             loop {
                 match job.try_recv() {
                     Ok(event) => received.push(event),
-                    Err(std::sync::mpsc::TryRecvError::Empty)
-                    | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        worker_gone = true;
+                        break;
+                    }
                 }
             }
         }
@@ -292,9 +296,10 @@ impl DragonApp {
                     self.training_paused = false;
                 }
                 TrainingEvent::Stopped { checkpoint, steps } => {
+                    let saved = checkpoint.filter(|_| steps > 0);
                     self.training_status = format!(
                         "Training stopped after {steps} steps. Checkpoint: {}. This run is not eligible for promotion.",
-                        checkpoint.map(|path| path.display().to_string()).unwrap_or_else(|| "not saved".into())
+                        saved.map(|path| path.display().to_string()).unwrap_or_else(|| "not saved".into())
                     );
                     self.training_job = None;
                     self.training_paused = false;
@@ -305,6 +310,11 @@ impl DragonApp {
                     self.training_paused = false;
                 }
             }
+        }
+        if worker_gone && self.training_job.is_some() {
+            self.training_status = "Training failed: the worker exited unexpectedly. See the logs for details.".into();
+            self.training_job = None;
+            self.training_paused = false;
         }
     }
 

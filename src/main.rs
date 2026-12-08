@@ -48,13 +48,13 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(None) => {
                 tracing::info!(path=%active_model_dir.display(),"no promoted native model is installed");
-                std::sync::Arc::new(assistant::NoModel)
+                std::sync::Arc::new(assistant::NoModel::not_installed())
             }
             Err(error) => {
                 let message=format!("{error:#}");
                 let _=database.record_diagnostic("error","model","Active native model could not be loaded",Some(&message));
                 tracing::error!(error=%message,"active native model rejected; assistant remains unavailable");
-                std::sync::Arc::new(assistant::NoModel)
+                std::sync::Arc::new(assistant::NoModel::load_failed(&message))
             }
         };
     let assistant=assistant::Assistant::new(&database,identity.instance_id,model).context("start assistant worker")?;

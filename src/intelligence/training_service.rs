@@ -34,6 +34,23 @@ const TRAINING_SEQUENCE_LENGTH: usize = 64;
 const CHECKPOINT_INTERVAL: u64 = 10;
 const RUN_FORMAT_VERSION: u32 = 1;
 
+#[derive(Serialize)]
+struct TrainingRunIdentity {
+    batch_size: usize,
+    sequence_length: usize,
+    validation_interval: u64,
+    max_validation_batches: usize,
+}
+
+fn expected_training_run_identity() -> Result<String, String> {
+    serde_json::to_string(&TrainingRunIdentity {
+        batch_size: 1,
+        sequence_length: TRAINING_SEQUENCE_LENGTH,
+        validation_interval: 0,
+        max_validation_batches: 0,
+    }).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Debug)]
 pub struct TrainingJobConfig {
     pub dataset_dir: PathBuf,
@@ -99,14 +116,19 @@ impl TrainingJob {
         let (sender, receiver) = mpsc::channel();
         let control = Arc::new(AtomicU8::new(CONTROL_RUNNING));
         let worker_control = Arc::clone(&control);
-        thread::Builder::new()
+        let worker_sender = sender.clone();
+        let spawned = thread::Builder::new()
             .name("dragon-model-training".into())
             .spawn(move || {
-                if let Err(error) = run_job(config, worker_control, sender.clone()) {
-                    let _ = sender.send(TrainingEvent::Failed(error));
+                if let Err(error) = run_job(config, worker_control, worker_sender.clone()) {
+                    let _ = worker_sender.send(TrainingEvent::Failed(error));
                 }
-            })
-            .expect("failed to spawn Dragon training worker");
+            });
+        if let Err(error) = spawned {
+            let _ = sender.send(TrainingEvent::Failed(format!(
+                "could not start the training worker thread: {error}"
+            )));
+        }
         Self { receiver, control }
     }
 
@@ -197,8 +219,7 @@ fn prepare_new_run(config: &TrainingJobConfig) -> Result<PathBuf, String> {
 
     let train = TokenCorpus::open(run_dir.join("train.tokens")).map_err(|e| e.to_string())?;
     let validation = TokenCorpus::open(run_dir.join("validation.tokens")).map_err(|e| e.to_string())?;
-    let test = TokenCorpus::open(run_dir.join("test.tokens")).map_err(|e| e.to_string())?;
-    let run_manifest = TrainingRunManifest {
+    let test = TokenCorpus::open(run_dir.join("test.tokens")).map_err(|e| e.to_string())?;    let run_manifest = TrainingRunManifest {
         format_version: RUN_FORMAT_VERSION,
         status: "prepared".into(),
         max_steps: config.max_steps,
@@ -274,8 +295,7 @@ fn train_and_evaluate(
         {
             return Err("checkpoint training configuration does not match the saved run manifest".into());
         }
-        let expected_run_identity = serde_json::to_string(&(1_usize, TRAINING_SEQUENCE_LENGTH, 0_u64, 0_usize))
-            .map_err(|error| error.to_string())?;
+        let expected_run_identity = expected_training_run_identity()?;
         if (!restored.progress.run_config_json.is_empty()
             && restored.progress.run_config_json != expected_run_identity)
             || (restored.progress.optimizer_step > 0 && restored.progress.run_config_json.is_empty())
@@ -397,8 +417,7 @@ fn train_and_evaluate(
 
     let _ = events.send(TrainingEvent::Preparing("Evaluating held-out validation and test splits…".into()));
     let validation_tokens = validation_corpus.read_all(MAX_EVAL_TOKENS)
-        .map_err(|error| format!("could not read validation corpus: {error}"))?;
-    let test_tokens = test_corpus.read_all(MAX_EVAL_TOKENS)
+        .map_err(|error| format!("could not read validation corpus: {error}"))?;    let test_tokens = test_corpus.read_all(MAX_EVAL_TOKENS)
         .map_err(|error| format!("could not read test corpus: {error}"))?;
     let validation_loss = evaluate_corpus(
         &model, &validation_tokens, 1, TRAINING_SEQUENCE_LENGTH, 32,
@@ -465,7 +484,7 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
             ..TrainingConfig::default()
         };
         let model_config = restored.model.config();
-        let expected_identity = serde_json::to_string(&(1_usize, TRAINING_SEQUENCE_LENGTH, 0_u64, 0_usize)).ok();
+        let expected_identity = expected_training_run_identity().ok();
         if restored.progress.seed != manifest.seed
             || restored.optimizer.config() != &expected_optimizer_config
             || restored.progress.optimizer_step > manifest.max_steps
@@ -589,21 +608,49 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     {
         return Err("only a fully evaluated training run with persisted finite validation/test metrics can be promoted".into());
     }
-    super::NativeLanguageModel::load(run_dir)
-        .map_err(|error| format!("candidate verification failed: {error:#}"))?;
-    for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
+    let tokenizer_bytes = read_limited(&run_dir.join("tokenizer.json"), 4 * 1024 * 1024)?;
+    let tokenizer: Tokenizer = serde_json::from_slice(&tokenizer_bytes)
+        .map_err(|error| format!("candidate tokenizer is invalid: {error}"))?;
+    let tokenizer_hash = tokenizer_fingerprint(&tokenizer)?;
+    let dataset_bytes = read_limited(&run_dir.join("dataset-manifest.json"), 4 * 1024 * 1024)?;
+    let dataset_hash = hex::encode(Sha256::digest(&dataset_bytes));
+    let verified_checkpoint = load_checkpoint(
+        run_dir.join("model.ckpt"), &tokenizer_hash, &dataset_hash,
+    ).map_err(|error| format!("candidate verification failed: {error}"))?;
+    for file in ["tokenizer.json", "dataset-manifest.json"] {
         if !run_dir.join(file).is_file() { return Err(format!("candidate is missing {file}")); }
+    }
+    if !run_dir.join("model.ckpt").is_file()
+        && !run_dir.join("model.ckpt.bak").is_file()
+    {
+        return Err("candidate is missing both primary and backup checkpoints".into());
     }
     let parent = active_dir.parent().ok_or("active model directory has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));
     fs::create_dir(&staging).map_err(|e| e.to_string())?;
-    for file in ["tokenizer.json", "dataset-manifest.json", "model.ckpt"] {
-        if let Err(error) = fs::copy(run_dir.join(file), staging.join(file)) {
+    for file in ["tokenizer.json", "dataset-manifest.json"] {
+        let copied = fs::copy(run_dir.join(file), staging.join(file))
+            .and_then(|_| fs::File::open(staging.join(file)).and_then(|file| file.sync_all()));
+        if let Err(error) = copied {
             let _ = fs::remove_dir_all(&staging);
-            return Err(error.to_string());
+            return Err(format!("could not stage {file}: {error}"));
         }
+    }
+    if let Err(error) = super::save_checkpoint(
+        staging.join("model.ckpt"),
+        &verified_checkpoint.model,
+        &verified_checkpoint.optimizer,
+        verified_checkpoint.progress.clone(),
+        verified_checkpoint.metadata.clone(),
+    ) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("could not stage verified candidate checkpoint: {error}"));
+    }
+    if let Err(error) = super::NativeLanguageModel::load(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("staged candidate verification failed: {error:#}"));
     }
     let backup = if active_dir.exists() {
         let backup = parent.join(format!("active.backup-{nonce}"));
@@ -679,10 +726,21 @@ mod tests {
         let mut optimizer = AdamW::new(TrainingConfig {
             warmup_steps: 20, total_steps: 20, ..TrainingConfig::default()
         }, model.parameter_count() as usize).unwrap();
-        let progress = TrainingProgress {
+        let mut progress = TrainingProgress {
             optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
             seed: 42, run_config_json: String::new(),
         };
+        let run_config = TrainingRunConfig {
+            batch_size: 1, sequence_length: TRAINING_SEQUENCE_LENGTH,
+            max_steps: 1, validation_interval: 0, max_validation_batches: 0,
+        };
+        super::super::run_training_resumable(
+            &mut model, &mut optimizer, &(0_u32..256).collect::<Vec<_>>(),
+            None, &run_config, &mut progress, 0, || false,
+            |_, _, _| Ok(()), |_| {},
+        ).unwrap();
+        assert_eq!(progress.optimizer_step, 1);
+        assert_eq!(progress.run_config_json, expected_training_run_identity().unwrap());
         let metadata = CheckpointMetadata {
             tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
             dataset_manifest_sha256: dataset_hash.clone(),
@@ -702,7 +760,7 @@ mod tests {
         write_run_manifest(&run_dir, &manifest).unwrap();
         let runs = find_resumable_runs(&root).unwrap();
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].completed_steps, 0);
+        assert_eq!(runs[0].completed_steps, 1);
         assert_eq!(runs[0].max_steps, 20);
         assert_eq!(runs[0].validation_loss, None);
         update_run_evaluation(&run_dir, 2.0, 2.1).unwrap();
@@ -729,4 +787,76 @@ mod tests {
         assert!(promote_candidate(&root, root.join("active")).unwrap_err().contains("fully evaluated"));
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn promotion_uses_verified_backup_when_primary_checkpoint_is_corrupt() {
+        let root = temp_dir();
+        let run_dir = root.join("candidate");
+        let active_dir = root.join("active");
+        fs::create_dir_all(&run_dir).unwrap();
+
+        let tokenizer = Tokenizer::train(["dragon promotion fallback fixture"], 256, 2).unwrap();
+        let tokenizer_bytes = serde_json::to_vec_pretty(&tokenizer).unwrap();
+        fs::write(run_dir.join("tokenizer.json"), &tokenizer_bytes).unwrap();
+        let dataset_bytes = br#"{"dataset":"promotion-fixture","version":1}"#;
+        fs::write(run_dir.join("dataset-manifest.json"), dataset_bytes).unwrap();
+
+        let model = DecoderModel::new(ModelConfig {
+            vocab_size: tokenizer.vocabulary_size(),
+            context_length: 128,
+            hidden_size: 64,
+            num_layers: 2,
+            num_attention_heads: 4,
+            intermediate_size: 128,
+        }, 7).unwrap();
+        let optimizer = AdamW::new(TrainingConfig {
+            warmup_steps: 1,
+            total_steps: 1,
+            ..TrainingConfig::default()
+        }, model.parameter_count() as usize).unwrap();
+        let metadata = CheckpointMetadata {
+            tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
+            dataset_manifest_sha256: hex::encode(Sha256::digest(dataset_bytes)),
+            code_revision: "promotion-fallback-test".into(),
+            created_unix_seconds: 1,
+        };
+        let checkpoint = run_dir.join("model.ckpt");
+        super::super::save_checkpoint(
+            &checkpoint,
+            &model,
+            &optimizer,
+            TrainingProgress {
+                // This fixture checkpoints a freshly initialized optimizer; its
+                // persisted progress must therefore remain at step zero.
+                optimizer_step: 0,
+                tokens_processed: 0,
+                next_batch_index: 0,
+                seed: 7,
+                run_config_json: expected_training_run_identity().unwrap(),
+            },
+            metadata,
+        ).unwrap();
+
+        fs::copy(&checkpoint, run_dir.join("model.ckpt.bak")).unwrap();
+        fs::write(&checkpoint, b"corrupt-primary-checkpoint").unwrap();
+        write_run_manifest(&run_dir, &TrainingRunManifest {
+            format_version: RUN_FORMAT_VERSION,
+            status: "evaluated".into(),
+            max_steps: 1,
+            seed: 7,
+            dataset_manifest_sha256: hex::encode(Sha256::digest(dataset_bytes)),
+            train_corpus_sha256: "a".repeat(64),
+            validation_corpus_sha256: "b".repeat(64),
+            test_corpus_sha256: "c".repeat(64),
+            created_unix_seconds: 1,
+            validation_loss: Some(1.0),
+            test_loss: Some(1.1),
+        }).unwrap();
+
+        promote_candidate(&run_dir, &active_dir).unwrap();
+        assert!(super::super::NativeLanguageModel::load(&active_dir).is_ok());
+        assert!(active_dir.join("model.ckpt").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
