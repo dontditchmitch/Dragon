@@ -42,8 +42,14 @@ SFT checkpoints persist candidate weights, AdamW moments, optimizer step, sequen
 
 SFT artifacts remain local under `data/models/sft-runs`; datasets and weights are not uploaded or committed to Git.
 
-## Current boundary
+## Training and promotion workflow
 
-This is the data-to-supervision boundary, not yet a complete SFT training run. The existing model loss/backward path currently averages every target position and does not consume the response mask. Do not feed these sequences to ordinary pretraining loss and call that instruction tuning. The next implementation step is masked cross-entropy/backpropagation, followed by a distinct resumable SFT worker that preserves the source checkpoint, persists optimizer state and cursor, evaluates on validation/test, and requires explicit promotion.
+The Training page can prepare an instruction JSONL file in a background worker. Each record must include `instruction`, `response`, `source_id`, `source`, and `license`; source IDs are kept isolated across deterministic train/validation/test splits. Private data requires an explicit authorization acknowledgement. The resulting directory contains `train.jsonl`, `validation.jsonl`, `test.jsonl`, and `instruction-manifest.json`.
+
+Select an evaluated Dragon pretraining run and the prepared instruction dataset directory. Dragon verifies the source tokenizer/checkpoint and each instruction split hash, copies the supervised dataset into a distinct local SFT run, initializes candidate weights from the source model, and starts a fresh optimizer. The source run is never modified.
+
+SFT checkpoints persist candidate weights, AdamW moments, optimizer step, sequence cursor, tokenizer fingerprint, and instruction-manifest fingerprint. Pause/stop are cooperative between optimizer steps; a stopped run can be resumed by entering its SFT run directory. Validation loss is response-only and periodically sampled; final validation and held-out test loss are evaluated before a run is marked eligible. Promotion requires an explicit action, verifies the staged native model, and preserves the previous active model as a rollback backup.
+
+SFT artifacts remain local under `data/models/sft-runs`; datasets and weights are not uploaded or committed to Git.
 
 The module uses bounded local files and does not upload or commit user datasets, tokenized corpora, or model checkpoints.
