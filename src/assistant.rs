@@ -112,13 +112,11 @@ pub trait LanguageModel: Send + Sync {
     fn generate_stream(
         &self,
         request: &GenerationRequest,
-        on_update: &mut dyn FnMut(&str),
+        _on_update: &mut dyn FnMut(&str),
     ) -> Result<String> {
-        let text = self.generate(request)?;
-        if !text.is_empty() && !request.cancel.is_cancelled() {
-            on_update(&text);
-        }
-        Ok(text)
+        // Legacy backends remain completion-only; native backends override this
+        // method to provide genuinely incremental snapshots.
+        self.generate(request)
     }
 }
 
