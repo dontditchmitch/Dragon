@@ -773,6 +773,23 @@ mod tests {
     }
 
     #[test]
+    fn masked_model_loss_matches_only_supervised_causal_positions() {
+        let model = DecoderModel::new(small_config(), 91).unwrap();
+        let inputs = [1, 2, 3];
+        let targets = [2, 3, 4];
+        let mask = [false, false, true];
+        let (loss, gradients) = model.loss_and_backward_masked(&inputs, &targets, &mask, 0).unwrap();
+        let logits = model.forward(&inputs, 0).unwrap();
+        let selected = Tensor2D::from_vec(
+            1, logits.cols(),
+            logits.as_slice()[2 * logits.cols()..3 * logits.cols()].to_vec(),
+        ).unwrap();
+        let expected = super::super::training::cross_entropy_with_gradients(&selected, &[4]).unwrap().0;
+        assert!((loss - expected).abs() < 1e-5);
+        assert!(gradients.token_embeddings.as_slice().iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
     fn whole_model_backward_rejects_invalid_targets_and_shapes() {
         let model = DecoderModel::new(small_config(), 79).unwrap();
         assert!(matches!(
