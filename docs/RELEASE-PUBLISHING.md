@@ -1,6 +1,6 @@
-# Signed release publishing and first-install bootstrap
+# Signed release publishing and Main Body update bootstrap
 
-Dragon clients download updates from public GitHub Release assets. A public source repository can host its own release assets. If the source repository is private, publish to a separate **public release repository** because clients do not send GitHub credentials.
+The Main Body installation downloads its updates from public GitHub Release assets. Connected client instances are outside the current rollout scope. A public source repository can host its own release assets. If the source repository is private, publish to a separate **public release repository** because clients do not send GitHub credentials.
 
 The workflow builds Windows x86_64 and Linux x86_64. Pushing a matching `v*` tag starts it automatically; it can also be run manually from Actions. Each platform gets a directly executable Dragon binary for in-place updates, the independent updater executable, and a bootstrap archive containing both executables plus setup documentation.
 
@@ -59,7 +59,7 @@ The workflow defaults to the source repository as the release host. For a privat
 
 If the public repository, token, or signing key is not configured, publication fails safely rather than creating unsigned releases. The workflow also rejects an invalid minimum-version value.
 
-## 5. Configure each Dragon installation
+## 5. Configure the Main Body installation
 
 After a release succeeds, the public release repository contains:
 
@@ -82,7 +82,7 @@ update_channel = "stable"
 
 Linux uses the same settings but points to `manifest-linux-x86_64.json`.
 
-The first installation must use a bootstrap archive so that `dragon-updater` is placed beside the Dragon executable. Later updates download only the directly executable Dragon binary; the separate updater performs the replacement after Dragon exits. Update discovery never installs automatically: the user must choose **Download, verify & restart** in Dragon's Updates page.
+The Main Body's first installation must use a bootstrap archive so that `dragon-updater` is placed beside the Dragon executable. Later updates download only the directly executable Dragon binary; the separate updater performs the replacement after Dragon exits. Update discovery never installs automatically: the Main Body operator must choose **Download, verify & restart** in Dragon's Main Body Updates page. This workflow does not update connected instances.
 
 ## Operational boundaries
 
