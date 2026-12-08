@@ -1,4 +1,6 @@
 ## Unreleased
+- Improve native inference context packing using the model's actual token window: preserve Dragon's core instruction and system messages, discard oldest conversational turns first, and retain the newest turn when truncation is unavoidable.
+- Add a conservative recent-output repetition penalty to reduce short autoregressive loops without penalizing words in the user's prompt.
 - Add incremental native Assistant response streaming: the inference worker publishes UTF-8-safe decoded snapshots while Dragon generates, the conversation UI displays partial output live, and completed replies are still persisted once at the end. Existing non-streaming model backends remain compatible through a default adapter.
 - Clarified and constrained the current GitHub update rollout to the running Main Body installation only; connected Dragon instances are not updated or restarted.
 - Added an in-app GitHub live-update settings page for the signed manifest URL, trusted public key, update channel, and automatic check preference.
