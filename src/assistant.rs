@@ -265,6 +265,8 @@ pub struct Assistant {
     pending: Option<u64>,
     /// Cancellation flag of the request currently in flight, if any.
     current_cancel: Option<CancelToken>,
+    /// Personality style note prepended to every request as a system message.
+    style_note: Option<String>,
 }
 
 impl Assistant {
@@ -290,11 +292,28 @@ impl Assistant {
             notice: None,
             pending: None,
             current_cancel: None,
+            style_note: None,
         })
     }
 
     pub fn model_name(&self) -> &str {
         self.engine.model_name()
+    }
+
+    /// Set the personality style note used for later requests (tone only).
+    pub fn set_style_note(&mut self, note: Option<String>) {
+        self.style_note = note.filter(|n| !n.trim().is_empty());
+    }
+
+    /// Recent history trimmed to the budget, with the style note in front. The
+    /// note's length is reserved so the total stays within the budget.
+    fn request_messages(&self, history: &[ChatMessage]) -> Vec<ChatMessage> {
+        let reserved = self.style_note.as_ref().map_or(0, |n| n.chars().count());
+        let mut messages = fit_to_budget(history, CONTEXT_BUDGET_CHARS.saturating_sub(reserved));
+        if let Some(note) = &self.style_note {
+            messages.insert(0, ChatMessage { role: ChatRole::System, content: note.clone() });
+        }
+        messages
     }
 
     pub fn is_busy(&self) -> bool {
@@ -343,7 +362,7 @@ impl Assistant {
         let message_id = database.add_message(self.conversation, self.origin, ChatRole::User.as_str(), text)?;
         let mut proposed = self.messages.clone();
         proposed.push(ChatMessage { role: ChatRole::User, content: text.to_string() });
-        let request = GenerationRequest::new(fit_to_budget(&proposed, CONTEXT_BUDGET_CHARS), MAX_REPLY_TOKENS);
+        let request = GenerationRequest::new(self.request_messages(&proposed), MAX_REPLY_TOKENS);
         let cancel = request.cancel.clone();
         match self.engine.submit(request) {
             Ok(id) => {
@@ -575,6 +594,32 @@ mod tests {
         assert!(!assistant.is_busy());
         assert!(assistant.notice.as_deref().unwrap_or("").contains("No local model"));
         assert_eq!(assistant.messages.len(), 1);
+    }
+
+    struct CapturingModel(std::sync::Mutex<Vec<ChatMessage>>);
+
+    impl LanguageModel for Arc<CapturingModel> {
+        fn name(&self) -> &str {
+            "capture"
+        }
+        fn generate(&self, request: &GenerationRequest) -> Result<String> {
+            *self.0.lock().unwrap() = request.messages.clone();
+            Ok("ok".into())
+        }
+    }
+
+    #[test]
+    fn style_note_is_sent_first_as_a_system_message_and_never_saved() {
+        let database = crate::memory::open_temp_database();
+        let capture = Arc::new(CapturingModel(std::sync::Mutex::new(Vec::new())));
+        let mut assistant = Assistant::new(&database, Uuid::new_v4(), Arc::new(capture.clone())).unwrap();
+        assistant.set_style_note(Some("Style: warm.".into()));
+        assistant.send(&database, "hello").unwrap();
+        wait_until_idle(&mut assistant, &database);
+        let seen = capture.0.lock().unwrap().clone();
+        assert_eq!(seen.first().map(|m| (m.role, m.content.as_str())), Some((ChatRole::System, "Style: warm.")));
+        assert_eq!(seen.last().map(|m| m.content.as_str()), Some("hello"));
+        assert!(assistant.messages.iter().all(|m| m.role != ChatRole::System));
     }
 
     #[test]

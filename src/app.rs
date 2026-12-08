@@ -9,7 +9,7 @@ use crate::{
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Overview, Assistant, Training, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
+enum Page { Overview, Assistant, Personality, Training, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
 
 pub struct DragonApp {
     identity: Identity,
@@ -32,6 +32,9 @@ pub struct DragonApp {
     dataset_output_dir: String,
     dataset_contains_private: bool,
     dataset_private_authorized: bool,
+    personality_rows: Vec<crate::memory::PersonalityRow>,
+    personality_file: String,
+    personality_status: Option<String>,
     dataset_status: Option<String>,
     /// Receives the final status of a background dataset-preparation run.
     dataset_job: Option<std::sync::mpsc::Receiver<String>>,
@@ -51,7 +54,7 @@ impl DragonApp {
     pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
         database: Database, settings: Settings, peer_security: PeerSecurity, assistant: Assistant,
         update_service: UpdateService) -> Self {
-        Self { identity, hardware, node, database, settings,
+        let mut app = Self { identity, hardware, node, database, settings,
             peer_security, assistant, update_service, update_status: UpdateStatus::Disabled,
             status: "Core initialized".into(), page: Page::Overview,
             dataset_name: "Dragon local corpus".into(),
@@ -75,7 +78,118 @@ impl DragonApp {
             training_test_loss: None,
             resumable_runs: Vec::new(),
             resume_runs_status: "Saved runs have not been scanned yet.".into(),
+            personality_rows: Vec::new(),
+            personality_file: String::new(),
+            personality_status: None,
+        };
+        app.reload_personality();
+        app
+    }
+
+    /// Reload stored traits and hand the resulting style note to the Assistant.
+    fn reload_personality(&mut self) {
+        match self.database.list_personality_traits() {
+            Ok(rows) => {
+                self.assistant.set_style_note(crate::personality::style_note(&rows));
+                self.personality_rows = rows;
+            }
+            Err(error) => self.personality_status = Some(format!("Could not load the personality profile: {error}")),
         }
+    }
+
+    fn dataset_dir_for_personality(&self) -> Option<std::path::PathBuf> {
+        let dir = self.dataset_output_dir.trim();
+        if dir.is_empty() { None } else { Some(std::path::PathBuf::from(dir)) }
+    }
+
+    fn refresh_personality(&mut self) {
+        let dir = self.dataset_dir_for_personality();
+        self.personality_status = Some(match crate::personality::refresh_derived(&self.database, dir.as_deref()) {
+            Ok(count) => format!("Refreshed from memories and training data: {count} derived trait(s)."),
+            Err(error) => format!("Refresh failed: {error:#}"),
+        });
+        self.reload_personality();
+    }
+
+    fn personality_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Personality profile");
+        ui.label("Traits and quirks colour how Dragon writes its replies: tone and manner only. They never change what Dragon is allowed to do and never override honesty or safety checks.");
+        ui.add_space(6.0);
+        ui.label("Sources: files you submit, plus automatic simple statistics over your own stored memories and chat messages and over your prepared training text. Derived traits are generic phrases; no message text is copied into the profile. Switch any trait off with its checkbox.");
+        ui.add_space(8.0);
+
+        ui.heading("Submit a trait file");
+        ui.label("A UTF-8 text file up to 64 KiB. Lines starting with `trait:` or `quirk:` (or `- `) are read; everything else is ignored. Separate several files with a semicolon.");
+        ui.add(egui::TextEdit::singleline(&mut self.personality_file).desired_width(f32::INFINITY)
+            .hint_text(r#"C:\Profiles\dragon-traits.txt"#));
+        ui.horizontal(|ui| {
+            let can_import = !self.personality_file.trim().is_empty();
+            if ui.add_enabled(can_import, egui::Button::new("Import trait file")).clicked() {
+                let mut messages = Vec::new();
+                for path in self.personality_file.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                    messages.push(match crate::personality::import_trait_file(&self.database, std::path::Path::new(path)) {
+                        Ok(added) => format!("{path}: {added} new trait(s)"),
+                        Err(error) => format!("{path}: {error:#}"),
+                    });
+                }
+                self.personality_status = Some(messages.join(" | "));
+                self.reload_personality();
+            }
+            if ui.button("Refresh from memories and training data").clicked() {
+                self.refresh_personality();
+            }
+        });
+        if let Some(status) = &self.personality_status {
+            ui.add_space(4.0);
+            ui.label(status);
+        }
+
+        ui.add_space(10.0);
+        ui.heading("Current profile");
+        if self.personality_rows.is_empty() {
+            ui.label("No traits yet. Submit a file, or chat a little so Dragon has something to learn your style from.");
+        }
+        let mut toggle: Option<(String, bool)> = None;
+        let mut remove: Option<String> = None;
+        for row in &self.personality_rows {
+            ui.horizontal(|ui| {
+                let mut enabled = row.enabled;
+                if ui.checkbox(&mut enabled, "").changed() {
+                    toggle = Some((row.id.clone(), enabled));
+                }
+                ui.label(format!("[{}] {}", row.kind, row.text));
+                ui.weak(match row.source.as_str() {
+                    "submitted" => "from a submitted file",
+                    "memory" => "from memories",
+                    _ => "from training data",
+                });
+                if row.source == "submitted" && ui.small_button("Remove").clicked() {
+                    remove = Some(row.id.clone());
+                }
+            });
+        }
+        let mut changed = false;
+        if let Some((id, enabled)) = toggle {
+            if let Err(error) = self.database.set_personality_trait_enabled(&id, enabled) {
+                self.personality_status = Some(format!("Could not update trait: {error}"));
+            }
+            changed = true;
+        }
+        if let Some(id) = remove {
+            if let Err(error) = self.database.delete_personality_trait(&id) {
+                self.personality_status = Some(format!("Could not remove trait: {error}"));
+            }
+            changed = true;
+        }
+        if changed { self.reload_personality(); }
+
+        ui.add_space(10.0);
+        ui.heading("What the Assistant receives");
+        match crate::personality::style_note(&self.personality_rows) {
+            Some(note) => { ui.monospace(note); }
+            None => { ui.label("Nothing: no enabled traits."); }
+        }
+        ui.weak("The current small native models have a short context window, so the note is kept brief and its effect on replies will be modest.");
     }
 
     fn models_page(&mut self, ui: &mut egui::Ui) {
@@ -266,8 +380,11 @@ impl DragonApp {
         let Some(receiver) = &self.dataset_job else { return };
         match receiver.try_recv() {
             Ok(status) => {
+                let prepared = status.starts_with("Prepared");
                 self.dataset_status = Some(status);
                 self.dataset_job = None;
+                // New training text is available: refresh the derived style traits.
+                if prepared { self.refresh_personality(); }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -718,6 +835,7 @@ impl eframe::App for DragonApp {
             ui.separator();
             ui.selectable_value(&mut self.page, Page::Overview, "Overview");
             ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");
+            ui.selectable_value(&mut self.page, Page::Personality, "Personality");
             ui.selectable_value(&mut self.page, Page::Training, "Model Training");
             ui.selectable_value(&mut self.page, Page::Agents, "Agents");
             ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
@@ -740,6 +858,7 @@ impl eframe::App for DragonApp {
                 match self.page {
                     Page::Overview => self.overview(ui),
                     Page::Assistant => {},
+                    Page::Personality => self.personality_page(ui),
                     Page::Training => self.training_page(ui),
                     Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
                     Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),

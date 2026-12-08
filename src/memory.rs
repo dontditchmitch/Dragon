@@ -3,6 +3,17 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use uuid::Uuid;
 
+/// One stored personality trait or quirk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalityRow {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    pub source: String,
+    pub source_ref: String,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsensusHardState { pub term: u64, pub voted_for: Option<Uuid>, pub commit_index: u64 }
 
@@ -53,6 +64,16 @@ impl Database {
                 version INTEGER NOT NULL DEFAULT 1
              );
              CREATE INDEX IF NOT EXISTS idx_memories_scope_category ON memories(scope, category);
+             CREATE TABLE IF NOT EXISTS personality_traits (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK(kind IN ('trait','quirk')),
+                text TEXT NOT NULL CHECK(length(text) BETWEEN 1 AND 200),
+                source TEXT NOT NULL CHECK(source IN ('submitted','memory','training')),
+                source_ref TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+                created_at TEXT NOT NULL,
+                UNIQUE(kind, text)
+             );
              CREATE TABLE IF NOT EXISTS diagnostics (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 occurred_at TEXT NOT NULL,
@@ -183,6 +204,87 @@ impl Database {
             params![id.to_string(), scope, category, content, now],
         )?;
         Ok(id)
+    }
+
+    /// Insert a personality trait or quirk. Returns false if it already exists.
+    pub fn add_personality_trait(&self, kind: &str, text: &str, source: &str, source_ref: &str) -> Result<bool> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let changed = self.connection.execute(
+            "INSERT OR IGNORE INTO personality_traits(id,kind,text,source,source_ref,enabled,created_at) VALUES(?1,?2,?3,?4,?5,1,?6)",
+            params![Uuid::new_v4().to_string(), kind, text, source, source_ref, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// All traits: submitted first, then memory-, then training-derived.
+    pub fn list_personality_traits(&self) -> Result<Vec<PersonalityRow>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id,kind,text,source,source_ref,enabled FROM personality_traits
+             ORDER BY CASE source WHEN 'submitted' THEN 0 WHEN 'memory' THEN 1 ELSE 2 END, created_at, rowid"
+        )?;
+        let rows = statement.query_map([], |row| Ok(PersonalityRow {
+            id: row.get(0)?, kind: row.get(1)?, text: row.get(2)?,
+            source: row.get(3)?, source_ref: row.get(4)?, enabled: row.get::<_, i64>(5)? != 0,
+        }))?;
+        let mut traits = Vec::new();
+        for row in rows { traits.push(row?); }
+        Ok(traits)
+    }
+
+    pub fn set_personality_trait_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        self.connection.execute("UPDATE personality_traits SET enabled=?1 WHERE id=?2", params![enabled as i64, id])?;
+        Ok(())
+    }
+
+    pub fn delete_personality_trait(&self, id: &str) -> Result<()> {
+        self.connection.execute("DELETE FROM personality_traits WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// Make the traits derived from `source` equal `wanted`. Existing rows keep
+    /// their enabled flag, so a trait the user switched off stays off.
+    pub fn sync_derived_personality(&self, source: &str, wanted: &[(String, String)]) -> Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        {
+            let mut existing = transaction.prepare("SELECT id,kind,text FROM personality_traits WHERE source=?1")?;
+            let rows = existing.query_map([source], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+            let mut stale = Vec::new();
+            for row in rows {
+                let (id, kind, text) = row?;
+                if !wanted.iter().any(|(k, t)| *k == kind && *t == text) { stale.push(id); }
+            }
+            drop(existing);
+            for id in stale { transaction.execute("DELETE FROM personality_traits WHERE id=?1", [id])?; }
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        for (kind, text) in wanted {
+            transaction.execute(
+                "INSERT OR IGNORE INTO personality_traits(id,kind,text,source,source_ref,enabled,created_at) VALUES(?1,?2,?3,?4,'',1,?5)",
+                params![Uuid::new_v4().to_string(), kind, text, source, now],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The user's own most recent chat messages, newest first.
+    pub fn recent_user_messages(&self, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT content FROM messages WHERE role='user' ORDER BY created_at DESC, rowid DESC LIMIT ?1")?;
+        let rows = statement.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
+    }
+
+    /// Text of the most recently updated stored memories.
+    pub fn recent_memory_texts(&self, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT content FROM memories ORDER BY updated_at DESC, rowid DESC LIMIT ?1")?;
+        let rows = statement.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
     }
 
     pub fn record_diagnostic(&self, severity: &str, component: &str, message: &str, details: Option<&str>) -> Result<()> {

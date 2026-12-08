@@ -10,6 +10,7 @@ mod hardware;
 mod intelligence;
 mod memory;
 mod network;
+mod personality;
 mod peer_frame;
 mod peer_security;
 mod updater;
@@ -57,6 +58,8 @@ fn main() -> anyhow::Result<()> {
                 std::sync::Arc::new(assistant::NoModel::load_failed(&message))
             }
         };
+    // Derive traits from the user's own memories; failures never block startup.
+    if let Err(error)=personality::refresh_derived(&database,None){tracing::warn!(error=%format!("{error:#}"),"personality refresh failed");}
     let assistant=assistant::Assistant::new(&database,identity.instance_id,model).context("start assistant worker")?;
     let update_service=update_service::UpdateService::start(settings.clone());
     let app=app::DragonApp::new(identity,hardware,node,database,settings,peer_security,assistant,update_service);
