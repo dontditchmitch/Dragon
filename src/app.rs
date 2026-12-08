@@ -64,6 +64,10 @@ pub struct DragonApp {
     sft_private_authorized: bool,
     sft_prepare_job: Option<std::sync::mpsc::Receiver<String>>,
     sft_prepare_status: Option<String>,
+    personality_trait_input: String,
+    personality_quirk_input: String,
+    personality_import_path: String,
+    personality_status: String,
 }
 
 impl DragonApp {
@@ -102,6 +106,137 @@ impl DragonApp {
             sft_language: "en".into(), sft_output_dir: String::new(),
             sft_contains_private: false, sft_private_authorized: false,
             sft_prepare_job: None, sft_prepare_status: None,
+            personality_trait_input: String::new(), personality_quirk_input: String::new(),
+            personality_import_path: String::new(), personality_status: String::new(),
+        }
+    }
+
+    fn agents_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Personality & Learning Review");
+        ui.label("Personality traits and quirks shape reply tone only. They cannot change Dragon's permissions, safety rules, or factual standards.");
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.heading("Add a trait or quirk");
+            ui.horizontal(|ui| {
+                ui.label("Trait");
+                ui.text_edit_singleline(&mut self.personality_trait_input);
+                if ui.button("Add trait").clicked() {
+                    match crate::personality::sanitize_trait_text(&self.personality_trait_input) {
+                        Some(value) => match self.database.add_personality_trait("trait", &value, "submitted", "manual") {
+                            Ok(true) => { self.personality_trait_input.clear(); self.personality_status = "Trait added.".into(); }
+                            Ok(false) => self.personality_status = "That trait already exists.".into(),
+                            Err(error) => self.personality_status = format!("Could not add trait: {error:#}"),
+                        },
+                        None => self.personality_status = "Enter a non-empty trait (maximum 160 characters).".into(),
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Quirk");
+                ui.text_edit_singleline(&mut self.personality_quirk_input);
+                if ui.button("Add quirk").clicked() {
+                    match crate::personality::sanitize_trait_text(&self.personality_quirk_input) {
+                        Some(value) => match self.database.add_personality_trait("quirk", &value, "submitted", "manual") {
+                            Ok(true) => { self.personality_quirk_input.clear(); self.personality_status = "Quirk added.".into(); }
+                            Ok(false) => self.personality_status = "That quirk already exists.".into(),
+                            Err(error) => self.personality_status = format!("Could not add quirk: {error:#}"),
+                        },
+                        None => self.personality_status = "Enter a non-empty quirk (maximum 160 characters).".into(),
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label("Or import a UTF-8 text file (up to 64 KiB) with lines such as 'trait: thoughtful' and 'quirk: enjoys wordplay'.");
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.personality_import_path);
+                if ui.button("Import profile file").clicked() {
+                    let path = std::path::PathBuf::from(self.personality_import_path.trim());
+                    match crate::personality::import_trait_file(&self.database, &path) {
+                        Ok(count) => self.personality_status = format!("Imported {count} new profile entries."),
+                        Err(error) => self.personality_status = format!("Profile import failed: {error:#}"),
+                    }
+                }
+            });
+        });
+
+        let mut toggles: Vec<(String, bool)> = Vec::new();
+        let mut deletions: Vec<String> = Vec::new();
+        ui.add_space(8.0);
+        ui.heading("Active profile");
+        match self.database.list_personality_traits() {
+            Ok(rows) if rows.is_empty() => { ui.label("No traits or quirks stored yet."); }
+            Ok(rows) => {
+                for row in rows {
+                    ui.horizontal(|ui| {
+                        let mut enabled = row.enabled;
+                        if ui.checkbox(&mut enabled, "").changed() {
+                            toggles.push((row.id.clone(), enabled));
+                        }
+                        ui.label(format!("{} · {}", if row.kind == "quirk" { "Quirk" } else { "Trait" }, row.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Remove").clicked() { deletions.push(row.id.clone()); }
+                        });
+                        ui.label(format!("({})", row.source));
+                    });
+                }
+            }
+            Err(error) => { ui.colored_label(egui::Color32::LIGHT_RED, format!("Could not load profile: {error:#}")); }
+        }
+        for (id, enabled) in toggles {
+            if let Err(error) = self.database.set_personality_trait_enabled(&id, enabled) {
+                self.personality_status = format!("Could not update profile: {error:#}");
+            }
+        }
+        for id in deletions {
+            if let Err(error) = self.database.delete_personality_trait(&id) {
+                self.personality_status = format!("Could not remove profile entry: {error:#}");
+            }
+        }
+        if let Ok(rows) = self.database.list_personality_traits() {
+            self.assistant.set_style_note(crate::personality::style_note(&rows));
+        }
+
+        ui.add_space(8.0);
+        ui.heading("Learning review");
+        ui.label("Dragon may derive generic writing-style traits from local messages and memories. It does not copy conversation text into the profile or train on every chat.");
+        match self.database.list_weight_proposals() {
+            Ok(proposals) if proposals.is_empty() => { ui.label("No model-style proposals are waiting for review."); }
+            Ok(proposals) => {
+                for proposal in proposals {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("{} ({:.0}% of {} samples)", proposal.state, proposal.share * 100.0, proposal.sample_count));
+                            ui.label(format!("Status: {}", proposal.status));
+                        });
+                        ui.label(&proposal.rationale);
+                        if proposal.status == "pending" {
+                            ui.label("Approving or rejecting records your decision only. It does not start training or change model weights.");
+                            ui.horizontal(|ui| {
+                                if ui.button("Approve proposal").clicked() {
+                                    match self.database.decide_weight_proposal(&proposal.id, true) {
+                                        Ok(true) => self.personality_status = "Proposal approved and recorded; no model change was made.".into(),
+                                        Ok(false) => self.personality_status = "Proposal was already decided.".into(),
+                                        Err(error) => self.personality_status = format!("Could not approve proposal: {error:#}"),
+                                    }
+                                }
+                                if ui.button("Reject proposal").clicked() {
+                                    match self.database.decide_weight_proposal(&proposal.id, false) {
+                                        Ok(true) => self.personality_status = "Proposal rejected and recorded.".into(),
+                                        Ok(false) => self.personality_status = "Proposal was already decided.".into(),
+                                        Err(error) => self.personality_status = format!("Could not reject proposal: {error:#}"),
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            Err(error) => { ui.colored_label(egui::Color32::LIGHT_RED, format!("Could not load learning proposals: {error:#}")); }
+        }
+        if !self.personality_status.is_empty() {
+            ui.add_space(6.0);
+            ui.label(&self.personality_status);
         }
     }
 
@@ -1075,7 +1210,7 @@ impl eframe::App for DragonApp {
                     Page::Overview => self.overview(ui),
                     Page::Assistant => {},
                     Page::Training => self.training_page(ui),
-                    Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
+                    Page::Agents => self.agents_page(ui),
                     Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),
                     Page::Memory => Self::placeholder(ui, "Memory", "Shared and device-local memory browsing and management will appear here."),
                     Page::Network => {
