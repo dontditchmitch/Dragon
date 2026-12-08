@@ -671,12 +671,12 @@ mod tests {
         let validation = TokenCorpus::open(run_dir.join("validation.tokens")).unwrap();
         let test = TokenCorpus::open(run_dir.join("test.tokens")).unwrap();
         let dataset_hash = hex::encode(Sha256::digest(dataset_bytes));
-        let model = DecoderModel::new(ModelConfig {
+        let mut model = DecoderModel::new(ModelConfig {
             vocab_size: tokenizer.vocabulary_size(), context_length: 128,
             hidden_size: 64, num_layers: 2, num_attention_heads: 4,
             intermediate_size: 128,
         }, 42).unwrap();
-        let optimizer = AdamW::new(TrainingConfig {
+        let mut optimizer = AdamW::new(TrainingConfig {
             warmup_steps: 20, total_steps: 20, ..TrainingConfig::default()
         }, model.parameter_count() as usize).unwrap();
         let progress = TrainingProgress {
