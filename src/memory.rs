@@ -27,7 +27,6 @@ pub struct PersonalityRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsensusHardState { pub term: u64, pub voted_for: Option<Uuid>, pub commit_index: u64 }
 
 pub struct Database { connection: Connection }
