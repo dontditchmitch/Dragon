@@ -33,6 +33,8 @@ pub struct DragonApp {
     dataset_contains_private: bool,
     dataset_private_authorized: bool,
     dataset_status: Option<String>,
+    /// Receives the final status of a background dataset-preparation run.
+    dataset_job: Option<std::sync::mpsc::Receiver<String>>,
     training_job: Option<TrainingJob>,
     training_status: String,
     training_progress: Option<TrainingMetrics>,
@@ -62,6 +64,7 @@ impl DragonApp {
             dataset_contains_private: false,
             dataset_private_authorized: false,
             dataset_status: None,
+            dataset_job: None,
             training_job: None,
             training_status: "No training run started".into(),
             training_progress: None,
@@ -259,6 +262,21 @@ impl DragonApp {
 
     /// Dataset intake is active; model training and Assistant promotion remain
     /// deliberately disabled until token streaming and evaluation are integrated.
+    fn poll_dataset_job(&mut self) {
+        let Some(receiver) = &self.dataset_job else { return };
+        match receiver.try_recv() {
+            Ok(status) => {
+                self.dataset_status = Some(status);
+                self.dataset_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.dataset_status = Some("Dataset preparation failed: the worker exited unexpectedly. See the logs for details.".into());
+                self.dataset_job = None;
+            }
+        }
+    }
+
     fn poll_training(&mut self) {
         let mut received = Vec::new();
         let mut worker_gone = false;
@@ -378,6 +396,7 @@ impl DragonApp {
         }
 
         let can_prepare = self.training_job.is_none()
+            && self.dataset_job.is_none()
             && !self.dataset_name.trim().is_empty()
             && !self.dataset_description.trim().is_empty()
             && !self.dataset_license.trim().is_empty()
@@ -400,14 +419,29 @@ impl DragonApp {
                 source_files,
                 output_dir: self.dataset_output_dir.trim().into(),
             };
-            self.dataset_status = Some(match prepare_dataset(&request) {
-                Ok(summary) => format!(
-                    "Prepared: {} records kept, {} duplicates removed. Train {}, validation {}, test {}. Manifest: {}",
-                    summary.records_kept, summary.duplicates_removed, summary.train_records,
-                    summary.validation_records, summary.test_records, summary.manifest_path.display()
-                ),
-                Err(error) => format!("Dataset preparation failed: {error}"),
-            });
+            // Preparation hashes and reads up to 256 MiB per source, so it runs on a
+            // worker thread; running it here would freeze the whole window.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("dragon-dataset-prepare".into())
+                .spawn(move || {
+                    let status = match prepare_dataset(&request) {
+                        Ok(summary) => format!(
+                            "Prepared: {} records kept, {} duplicates removed. Train {}, validation {}, test {}. Manifest: {}",
+                            summary.records_kept, summary.duplicates_removed, summary.train_records,
+                            summary.validation_records, summary.test_records, summary.manifest_path.display()
+                        ),
+                        Err(error) => format!("Dataset preparation failed: {error}"),
+                    };
+                    let _ = sender.send(status);
+                });
+            match spawned {
+                Ok(_) => {
+                    self.dataset_job = Some(receiver);
+                    self.dataset_status = Some("Preparing dataset… this can take a while for large files.".into());
+                }
+                Err(error) => self.dataset_status = Some(format!("Could not start dataset preparation: {error}")),
+            }
         }
         if let Some(status) = &self.dataset_status {
             ui.add_space(6.0);
@@ -438,7 +472,7 @@ impl DragonApp {
         ui.horizontal_wrapped(|ui| {
             if self.training_job.is_none() {
                 start_training = ui.add_enabled(
-                    steps.is_some() && dataset_ready && !self.dataset_output_dir.trim().is_empty(),
+                    steps.is_some() && dataset_ready && self.dataset_job.is_none() && !self.dataset_output_dir.trim().is_empty(),
                     egui::Button::new("Start training")
                 ).clicked();
             } else {
@@ -654,6 +688,8 @@ impl DragonApp {
 impl eframe::App for DragonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_training();
+        self.poll_dataset_job();
+        if self.dataset_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         if self.training_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
