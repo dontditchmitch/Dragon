@@ -1,4 +1,5 @@
 ## Unreleased
+- Add incremental native Assistant response streaming: the inference worker publishes UTF-8-safe decoded snapshots while Dragon generates, the conversation UI displays partial output live, and completed replies are still persisted once at the end. Existing non-streaming model backends remain compatible through a default adapter.
 - Clarified and constrained the current GitHub update rollout to the running Main Body installation only; connected Dragon instances are not updated or restarted.
 - Added an in-app GitHub live-update settings page for the signed manifest URL, trusted public key, update channel, and automatic check preference.
 - Added tag-triggered Windows/Linux signed release publishing and fixed channel manifest URLs on a dedicated `dragon-updates` branch. Clients can discover later releases without changing their configured manifest URL.
