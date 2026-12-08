@@ -501,6 +501,26 @@ mod tests {
         }
     }
 
+    struct StreamingModel;
+
+    impl LanguageModel for StreamingModel {
+        fn name(&self) -> &str { "streaming" }
+
+        fn generate(&self, _request: &GenerationRequest) -> Result<String> {
+            Ok("complete".into())
+        }
+
+        fn generate_stream(
+            &self,
+            _request: &GenerationRequest,
+            on_update: &mut dyn FnMut(&str),
+        ) -> Result<String> {
+            on_update("Hel");
+            on_update("Hello");
+            Ok("Hello".into())
+        }
+    }
+
     struct PanickingModel;
 
     impl LanguageModel for PanickingModel {
@@ -578,6 +598,34 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn engine_forwards_streaming_snapshots_before_completion() {
+        let mut engine = Engine::start(Arc::new(StreamingModel)).unwrap();
+        let id = engine.submit(GenerationRequest::new(
+            vec![message(ChatRole::User, "hello")],
+            8,
+        )).unwrap();
+
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            events.extend(engine.poll());
+            if events.iter().any(|event| matches!(event, Event::Finished { id: got, .. } if *got == id)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(events.iter().any(|event| matches!(
+            event, Event::Progress { id: got, text } if *got == id && text == "Hel"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event, Event::Progress { id: got, text } if *got == id && text == "Hello"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event, Event::Finished { id: got, text } if *got == id && text == "Hello"
+        )));
     }
 
     #[test]
