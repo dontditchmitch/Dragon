@@ -440,7 +440,7 @@ impl DragonApp {
         if self.sft_contains_private {
             ui.checkbox(&mut self.sft_private_authorized, "I have explicit authorization to use this private data for training");
         } else { self.sft_private_authorized = false; }
-        let can_prepare_sft = self.sft_prepare_job.is_none()
+        let can_prepare_sft = self.sft_prepare_job.is_none() && self.sft_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty()
             && !self.sft_dataset_name.trim().is_empty()
             && !self.sft_language.trim().is_empty()
@@ -497,7 +497,7 @@ impl DragonApp {
         ui.horizontal_wrapped(|ui| {
             if self.sft_job.is_none() {
                 let valid_steps = self.sft_steps.trim().parse::<u64>().is_ok_and(|n| (1..=100_000).contains(&n));
-                start = ui.add_enabled(valid_steps && !self.sft_source_run.trim().is_empty()
+                start = ui.add_enabled(valid_steps && self.sft_prepare_job.is_none() && !self.sft_source_run.trim().is_empty()
                     && !self.sft_dataset_dir.trim().is_empty(), egui::Button::new("Start SFT")).clicked();
             } else {
                 pause = ui.button("Pause SFT").clicked();

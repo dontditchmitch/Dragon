@@ -82,11 +82,15 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   let progress=TrainingProgress{optimizer_step:0,tokens_processed:0,next_batch_index:0,seed:11,run_config_json:String::new()};
   let metadata=CheckpointMetadata{tokenizer_sha256:tokenizer_fingerprint(&tokenizer).unwrap(),dataset_manifest_sha256:hex::encode(Sha256::digest(source_manifest)),code_revision:"test".into(),created_unix_seconds:1};
   save_checkpoint(source.join("model.ckpt"),&model,&optimizer,progress,metadata).unwrap();
-  let config=InstructionTrainingJobConfig{dataset_dir:dataset,source_run_dir:source.clone(),runs_dir:runs,max_steps:1,seed:73,resume_run:None};
-  let control=Arc::new(AtomicU8::new(RUN));
-  let(tx,rx)=mpsc::channel();execute(config,control,tx).unwrap();
-  let mut candidate=None;for event in rx.try_iter(){if let InstructionTrainingEvent::CandidateReady{run_dir,steps,validation_loss,test_loss}=event{assert_eq!(steps,1);assert!(validation_loss.is_finite()&&test_loss.is_finite());candidate=Some(run_dir)}}
-  let candidate=candidate.expect("SFT candidate must be evaluated");assert_eq!(manifest(&candidate).unwrap().status,"evaluated");
+  let config=InstructionTrainingJobConfig{dataset_dir:dataset,source_run_dir:source.clone(),runs_dir:runs.clone(),max_steps:1,seed:73,resume_run:None};
+  // Stop before the first optimizer update to exercise a clean restart point.
+  let stopped_control=Arc::new(AtomicU8::new(STOP));let(tx,rx)=mpsc::channel();execute(config,stopped_control,tx).unwrap();
+  let stopped_run=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::Stopped{run_dir,steps}=>{assert_eq!(steps,0);Some(run_dir)},_=>None}).expect("stop event with saved checkpoint");
+  assert_eq!(manifest(&stopped_run).unwrap().status,"interrupted");
+  let resume=InstructionTrainingJobConfig{dataset_dir:PathBuf::new(),source_run_dir:source.clone(),runs_dir,max_steps:1,seed:73,resume_run:Some(stopped_run)};
+  let control=Arc::new(AtomicU8::new(RUN));let(tx,rx)=mpsc::channel();execute(resume,control,tx).unwrap();
+  let candidate=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::CandidateReady{run_dir,steps,validation_loss,test_loss}=>{assert_eq!(steps,1);assert!(validation_loss.is_finite()&&test_loss.is_finite());Some(run_dir)},_=>None}).expect("resumed SFT candidate must be evaluated");
+  assert_eq!(manifest(&candidate).unwrap().status,"evaluated");
   let backup=promote_instruction_candidate(&candidate,&active).unwrap();assert!(backup.is_none());assert!(NativeLanguageModel::load(&active).is_ok());
   let _=fs::remove_dir_all(root);
  }
