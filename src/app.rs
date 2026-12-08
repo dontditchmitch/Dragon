@@ -124,10 +124,11 @@ impl DragonApp {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Application Settings");
-        ui.label("Configure where this installation checks for signed Dragon releases.");
+        ui.label("Configure signed GitHub updates for the Main Body host running this Dragon instance.");
         ui.add_space(10.0);
 
-        ui.heading("GitHub live updates");
+        ui.heading("Main Body GitHub updates");
+        ui.label("Update scope: this installation only. Connected Dragon instances are not updated or restarted.");
         ui.checkbox(&mut self.settings.auto_update_enabled, "Check for updates automatically");
         ui.label("When enabled, Dragon checks at startup and every six hours. Updates are never installed without your approval.");
         ui.add_space(6.0);
@@ -204,7 +205,9 @@ impl DragonApp {
 
     fn updates_page(&mut self, ui: &mut egui::Ui) {
         self.update_service.poll(&mut self.update_status);
-        ui.heading("Dragon Updates");
+        ui.heading("Main Body Updates");
+        ui.label(format!("Update target: {} ({})", self.identity.hostname, self.identity.instance_id));
+        ui.label("This operation updates only the current Main Body executable. It does not distribute packages to connected instances.");
         ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
         ui.label(format!("Update channel: {}", self.settings.update_channel));
         ui.add_space(8.0);
@@ -282,9 +285,9 @@ impl DragonApp {
 
         ui.add_space(12.0);
         ui.heading("How delivery works");
-        ui.label("Dragon checks signed release metadata in the background every six hours when automatic checks are enabled.");
-        ui.label("A compatible update is downloaded only after you choose Download, verify & restart. The package is hash-checked, a recovery backup is created, and the separate updater performs the executable swap after Dragon exits.");
-        ui.label("The previous executable is retained for rollback if the new build fails its startup health check.");
+        ui.label("The Main Body checks signed GitHub release metadata at startup and every six hours when automatic checks are enabled.");
+        ui.label("A compatible update is downloaded only after you approve Download, verify & restart. The package is signature/hash-checked, a recovery backup is created, and the independent updater replaces this Main Body executable after Dragon exits.");
+        ui.label("The previous executable is retained for rollback if the new build fails its startup health check. Connected instances are left untouched.");
         ui.add_space(8.0);
         ui.heading("Safety policy");
         ui.label("• Ed25519 signatures and SHA-256 package hashes are verified.");
