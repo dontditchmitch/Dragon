@@ -1,6 +1,9 @@
 name: Dragon Signed Release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -21,7 +24,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,11 +38,13 @@ jobs:
           - os: ubuntu-22.04
             target: linux-x86_64
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
     steps:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -52,7 +57,7 @@ jobs:
       - name: Validate release tag
         id: meta
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
           python -c "import os,tomllib; v=tomllib.load(open('Cargo.toml','rb'))['package']['version']; t=os.environ['RELEASE_TAG']; assert t == 'v'+v, f'tag {t!r} does not match Cargo.toml version v{v}'; open(os.environ['GITHUB_OUTPUT'],'a').write('version='+v+'\\n')"
 
@@ -118,17 +123,19 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     env:
-      RELEASE_TAG: ${{ inputs.release_tag }}
-      RELEASE_CHANNEL: ${{ inputs.channel }}
-      MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
-      PUBLIC_RELEASE_REPOSITORY: ${{ vars.DRAGON_RELEASE_REPOSITORY }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+      RELEASE_CHANNEL: ${{ github.event_name == 'push' && (vars.DRAGON_RELEASE_CHANNEL || 'stable') || inputs.channel }}
+      MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version || vars.DRAGON_MINIMUM_SUPPORTED_VERSION }}
+      PUBLIC_RELEASE_REPOSITORY: ${{ vars.DRAGON_RELEASE_REPOSITORY || github.repository }}
+      GH_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN || github.token }}
+      EXTERNAL_RELEASE_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
     steps:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -143,14 +150,15 @@ jobs:
 
       - name: Require release hosting and signing configuration
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.DRAGON_RELEASES_TOKEN }}
         run: |
-          test -n "$PUBLIC_RELEASE_REPOSITORY" || { echo "::error::Set repository variable DRAGON_RELEASE_REPOSITORY to a PUBLIC owner/name release repository."; exit 1; }
-          test -n "$GH_TOKEN" || { echo "::error::Set repository secret DRAGON_RELEASES_TOKEN with contents-write access to the public release repository."; exit 1; }
-          test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Supply the minimum_supported_version workflow input."; exit 1; }
+          test -n "$PUBLIC_RELEASE_REPOSITORY" || { echo "::error::Set DRAGON_RELEASE_REPOSITORY to a public owner/name repository."; exit 1; }
+          test -n "$GH_TOKEN" || { echo "::error::GitHub token is unavailable."; exit 1; }
+          test -n "$MINIMUM_SUPPORTED_VERSION" || { echo "::error::Set DRAGON_MINIMUM_SUPPORTED_VERSION or supply the manual workflow input."; exit 1; }
           visibility=$(gh api "repos/$PUBLIC_RELEASE_REPOSITORY" --jq .visibility)
-          test "$visibility" = "public" || { echo "::error::Release repository must be public because Dragon clients do not send GitHub credentials."; exit 1; }
+          test "$visibility" = "public" || { echo "::error::Client update hosting must be public because Dragon clients do not send GitHub credentials."; exit 1; }
+          if [ "$PUBLIC_RELEASE_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            test -n "$EXTERNAL_RELEASE_TOKEN" || { echo "::error::A separate release repository requires DRAGON_RELEASES_TOKEN with contents-write access."; exit 1; }
+          fi
 
       - name: Download platform binaries and bootstrap packages
         uses: actions/download-artifact@v4
@@ -178,7 +186,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ env.PUBLIC_RELEASE_REPOSITORY }}
-          token: ${{ secrets.DRAGON_RELEASES_TOKEN }}
+          token: ${{ env.GH_TOKEN }}
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: main
           name: Dragon ${{ env.RELEASE_TAG }}
@@ -186,6 +194,31 @@ jobs:
           generate_release_notes: true
           files: dist/*
 
+      - name: Publish stable channel manifests for installed clients
+        shell: bash
+        run: |
+          DEFAULT_BRANCH=$(gh api "repos/$PUBLIC_RELEASE_REPOSITORY" --jq .default_branch)
+          manifest_repo=$(mktemp -d)
+          git clone --no-checkout "https://github.com/$PUBLIC_RELEASE_REPOSITORY.git" "$manifest_repo"
+          git -C "$manifest_repo" remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${PUBLIC_RELEASE_REPOSITORY}.git"
+          if git -C "$manifest_repo" ls-remote --exit-code --heads origin dragon-updates >/dev/null 2>&1; then
+            git -C "$manifest_repo" fetch origin dragon-updates
+            git -C "$manifest_repo" checkout -B dragon-updates FETCH_HEAD
+          else
+            git -C "$manifest_repo" fetch origin "$DEFAULT_BRANCH"
+            git -C "$manifest_repo" checkout -b dragon-updates FETCH_HEAD
+          fi
+          mkdir -p "$manifest_repo/updates/$RELEASE_CHANNEL"
+          cp dist/manifest-windows-x86_64.json "$manifest_repo/updates/$RELEASE_CHANNEL/"
+          cp dist/manifest-linux-x86_64.json "$manifest_repo/updates/$RELEASE_CHANNEL/"
+          cp dist/UPDATE-PUBLIC-KEY.txt "$manifest_repo/updates/$RELEASE_CHANNEL/"
+          git -C "$manifest_repo" config user.name "github-actions[bot]"
+          git -C "$manifest_repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$manifest_repo" add "updates/$RELEASE_CHANNEL"
+          if ! git -C "$manifest_repo" diff --cached --quiet; then
+            git -C "$manifest_repo" commit -m "Publish Dragon $RELEASE_CHANNEL update manifest for $RELEASE_TAG"
+            git -C "$manifest_repo" push origin dragon-updates
+          fi
       - name: Write release configuration summary
         shell: bash
         run: |
