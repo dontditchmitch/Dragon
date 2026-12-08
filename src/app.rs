@@ -5,6 +5,7 @@ use crate::{
     update_service::{UpdateService, UpdateStatus},
     intelligence::{prepare_dataset, DatasetPrepareRequest, TrainingMetrics},
     intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
+    intelligence::{InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig, promote_instruction_candidate},
 };
 use eframe::egui;
 
@@ -45,6 +46,16 @@ pub struct DragonApp {
     training_test_loss: Option<f32>,
     resumable_runs: Vec<TrainingRunInfo>,
     resume_runs_status: String,
+    sft_source_run: String,
+    sft_dataset_dir: String,
+    sft_steps: String,
+    sft_resume_run: String,
+    sft_job: Option<InstructionTrainingJob>,
+    sft_candidate: Option<std::path::PathBuf>,
+    sft_status: String,
+    sft_progress: Option<crate::intelligence::InstructionTrainingMetrics>,
+    sft_validation_loss: Option<f32>,
+    sft_test_loss: Option<f32>,
 }
 
 impl DragonApp {
@@ -75,6 +86,10 @@ impl DragonApp {
             training_test_loss: None,
             resumable_runs: Vec::new(),
             resume_runs_status: "Saved runs have not been scanned yet.".into(),
+            sft_source_run: String::new(), sft_dataset_dir: String::new(),
+            sft_steps: "200".into(), sft_resume_run: String::new(), sft_job: None,
+            sft_candidate: None, sft_status: "No SFT run started".into(),
+            sft_progress: None, sft_validation_loss: None, sft_test_loss: None,
         }
     }
 
@@ -333,6 +348,138 @@ impl DragonApp {
             self.training_status = "Training failed: the worker exited unexpectedly. See the logs for details.".into();
             self.training_job = None;
             self.training_paused = false;
+        }
+    }
+
+    fn poll_sft(&mut self) {
+        let mut received = Vec::new();
+        let mut disconnected = false;
+        if let Some(job) = &self.sft_job {
+            loop {
+                match job.try_recv() {
+                    Ok(event) => received.push(event),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => { disconnected = true; break; }
+                }
+            }
+        }
+        for event in received {
+            match event {
+                InstructionTrainingEvent::Preparing(message) => self.sft_status = message,
+                InstructionTrainingEvent::Progress(metrics) => {
+                    self.sft_status = format!("SFT step {}", metrics.optimizer_step);
+                    self.sft_progress = Some(metrics);
+                }
+                InstructionTrainingEvent::Paused => self.sft_status = "SFT paused".into(),
+                InstructionTrainingEvent::Resumed => self.sft_status = "SFT resumed".into(),
+                InstructionTrainingEvent::Stopped { run_dir, steps } => {
+                    self.sft_status = format!("SFT stopped at step {steps}; resumable run: {}", run_dir.display());
+                    self.sft_job = None;
+                }
+                InstructionTrainingEvent::CandidateReady { run_dir, steps, validation_loss, test_loss } => {
+                    self.sft_status = format!("SFT candidate evaluated after {steps} steps.");
+                    self.sft_candidate = Some(run_dir);
+                    self.sft_validation_loss = Some(validation_loss);
+                    self.sft_test_loss = Some(test_loss);
+                    self.sft_job = None;
+                }
+                InstructionTrainingEvent::Failed(error) => {
+                    self.sft_status = format!("SFT failed: {error}");
+                    self.sft_job = None;
+                }
+            }
+        }
+        if disconnected && self.sft_job.is_some() {
+            self.sft_status = "SFT worker exited unexpectedly; inspect logs and saved checkpoint.".into();
+            self.sft_job = None;
+        }
+    }
+
+    fn instruction_tuning_panel(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.heading("3. Supervised instruction fine-tuning");
+        ui.label("Fine-tune an evaluated Dragon pretraining candidate with curated instruction/response examples. Prompt tokens are context only; loss is applied to response tokens.");
+        ui.label("Prepare the instruction dataset first. Required files: instruction-manifest.json, train.jsonl, validation.jsonl, test.jsonl.");
+        ui.label("Source pretraining run directory (an evaluated run under data/models/runs):");
+        ui.text_edit_singleline(&mut self.sft_source_run);
+        ui.label("Prepared instruction dataset directory:");
+        ui.text_edit_singleline(&mut self.sft_dataset_dir);
+        ui.horizontal(|ui| {
+            ui.label("SFT steps");
+            ui.add(egui::TextEdit::singleline(&mut self.sft_steps).desired_width(90.0));
+        });
+        ui.label(&self.sft_status);
+        if let Some(metrics) = &self.sft_progress {
+            egui::Grid::new("sft_metrics").num_columns(2).striped(true).show(ui, |ui| {
+                ui.label("Step"); ui.label(metrics.optimizer_step.to_string()); ui.end_row();
+                ui.label("Response-only loss"); ui.label(format!("{:.5}", metrics.training_loss)); ui.end_row();
+                ui.label("Validation loss");
+                ui.label(metrics.validation_loss.map(|v| format!("{v:.5}")).unwrap_or_else(|| "—".into())); ui.end_row();
+                ui.label("Tokens/sec"); ui.label(format!("{:.1}", metrics.tokens_per_second)); ui.end_row();
+            });
+        }
+        let mut start = false; let mut pause = false; let mut resume = false;
+        let mut stop = false; let mut promote = false; let mut resume_saved = false;
+        ui.horizontal_wrapped(|ui| {
+            if self.sft_job.is_none() {
+                let valid_steps = self.sft_steps.trim().parse::<u64>().is_ok_and(|n| (1..=100_000).contains(&n));
+                start = ui.add_enabled(valid_steps && !self.sft_source_run.trim().is_empty()
+                    && !self.sft_dataset_dir.trim().is_empty(), egui::Button::new("Start SFT")).clicked();
+            } else {
+                pause = ui.button("Pause SFT").clicked();
+                resume = ui.button("Resume SFT").clicked();
+                stop = ui.button("Stop and checkpoint SFT").clicked();
+            }
+            if self.sft_candidate.is_some() { promote = ui.button("Promote SFT candidate").clicked(); }
+        });
+        ui.label("To resume after restarting Dragon, enter the saved SFT run directory:");
+        ui.text_edit_singleline(&mut self.sft_resume_run);
+        if self.sft_job.is_none() && !self.sft_resume_run.trim().is_empty() {
+            resume_saved = ui.button("Resume saved SFT run").clicked();
+        }
+        if start || resume_saved {
+            match AppPaths::discover() {
+                Ok(paths) => {
+                    let resume_path = if resume_saved { Some(self.sft_resume_run.trim().into()) } else { None };
+                    self.sft_candidate = None; self.sft_progress = None;
+                    self.sft_validation_loss = None; self.sft_test_loss = None;
+                    self.sft_status = "Starting SFT worker…".into();
+                    self.sft_job = Some(InstructionTrainingJob::start(InstructionTrainingJobConfig {
+                        dataset_dir: self.sft_dataset_dir.trim().into(),
+                        source_run_dir: self.sft_source_run.trim().into(),
+                        runs_dir: paths.data.join("models").join("sft-runs"),
+                        max_steps: self.sft_steps.trim().parse().unwrap_or(200),
+                        seed: 73, resume_run: resume_path,
+                    }));
+                }
+                Err(error) => self.sft_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+        if pause { if let Some(job) = &self.sft_job { job.pause(); } }
+        if resume { if let Some(job) = &self.sft_job { job.resume(); } }
+        if stop { if let Some(job) = &self.sft_job { job.stop(); } }
+        if promote {
+            if let Some(candidate) = self.sft_candidate.clone() {
+                match AppPaths::discover() {
+                    Ok(paths) => match promote_instruction_candidate(&candidate, paths.data.join("models").join("active")) {
+                        Ok(backup) => {
+                            self.sft_status = format!("SFT model promoted. Restart Dragon to load it. Previous active model backup: {}",
+                                backup.map(|p| p.display().to_string()).unwrap_or_else(|| "none".into()));
+                            self.sft_candidate = None;
+                        }
+                        Err(error) => self.sft_status = format!("SFT promotion failed: {error}"),
+                    },
+                    Err(error) => self.sft_status = format!("Could not resolve active model directory: {error}"),
+                }
+            }
+        }
+        if self.sft_candidate.is_some() {
+            ui.group(|ui| {
+                ui.heading("Evaluated SFT candidate");
+                if let Some(loss) = self.sft_validation_loss { ui.label(format!("Validation loss: {loss:.5}")); }
+                if let Some(loss) = self.sft_test_loss { ui.label(format!("Held-out test loss: {loss:.5}")); }
+                ui.label("Promotion is explicit. The previous active model is retained as a rollback directory. Restart Dragon after promotion.");
+            });
         }
     }
 
@@ -642,6 +789,7 @@ impl DragonApp {
         ui.label("• Checkpoints are saved every 10 optimizer steps and after a stop request; the previous checkpoint is retained as a backup.");
         ui.label("• Restart Dragon, scan saved runs, and select Resume to restore model weights, AdamW moments, progress cursor, tokenizer, and exact token corpora.");
         ui.label("• Partial runs remain ineligible for promotion until resumed through the configured step limit and evaluated.");
+        self.instruction_tuning_panel(ui);
     }
 
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
@@ -688,9 +836,10 @@ impl DragonApp {
 impl eframe::App for DragonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_training();
+        self.poll_sft();
         self.poll_dataset_job();
         if self.dataset_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
-        if self.training_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
+        if self.training_job.is_some() || self.sft_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
         // egui only redraws on input; without this, peer counts, discovery status
