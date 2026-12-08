@@ -1,0 +1,66 @@
+//! Background response-only SFT jobs. Source pretraining artifacts are immutable.
+use super::{evaluate_instruction_corpus,load_checkpoint,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress};
+use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
+use std::{fs,path::{Path,PathBuf},sync::{atomic::{AtomicU8,Ordering},mpsc::{self,Receiver,Sender},Arc},thread,time::{Duration,SystemTime,UNIX_EPOCH}};
+const RUN:u8=0;const PAUSE:u8=1;const STOP:u8=2;const VERSION:u32=1;const LIMIT:u64=4*1024*1024;const SEQ:usize=128;
+#[derive(Clone,Debug)]pub struct InstructionTrainingJobConfig{pub dataset_dir:PathBuf,pub source_run_dir:PathBuf,pub runs_dir:PathBuf,pub max_steps:u64,pub seed:u64,pub resume_run:Option<PathBuf>}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]struct Manifest{version:u32,status:String,max_steps:u64,seed:u64,source:PathBuf,source_sha256:String,instruction_sha256:String,train_sha256:String,validation_sha256:String,test_sha256:String,created:u64,validation_loss:Option<f32>,test_loss:Option<f32>}
+#[derive(Debug)]pub enum InstructionTrainingEvent{Preparing(String),Progress(InstructionTrainingMetrics),Paused,Resumed,CandidateReady{run_dir:PathBuf,steps:u64,validation_loss:f32,test_loss:f32},Stopped{run_dir:PathBuf,steps:u64},Failed(String)}
+pub struct InstructionTrainingJob{rx:Receiver<InstructionTrainingEvent>,control:Arc<AtomicU8>}
+impl InstructionTrainingJob{
+ pub fn start(cfg:InstructionTrainingJobConfig)->Self{let(tx,rx)=mpsc::channel();let control=Arc::new(AtomicU8::new(RUN));let c=control.clone();let out=tx.clone();let spawn=thread::Builder::new().name("dragon-sft".into()).spawn(move||if let Err(e)=execute(cfg,c,out.clone()){let _=out.send(InstructionTrainingEvent::Failed(e));});if let Err(e)=spawn{let _=tx.send(InstructionTrainingEvent::Failed(format!("could not start SFT worker: {e}")));}Self{rx,control}}
+ pub fn pause(&self){self.control.store(PAUSE,Ordering::Release)}pub fn resume(&self){self.control.store(RUN,Ordering::Release)}pub fn stop(&self){self.control.store(STOP,Ordering::Release)}pub fn try_recv(&self)->Result<InstructionTrainingEvent,mpsc::TryRecvError>{self.rx.try_recv()}
+}
+fn execute(cfg:InstructionTrainingJobConfig,control:Arc<AtomicU8>,events:Sender<InstructionTrainingEvent>)->Result<(),String>{
+ if cfg.resume_run.is_none()&&!(1..=100_000).contains(&cfg.max_steps){return Err("SFT steps must be between 1 and 100,000".into())}
+ let _=events.send(InstructionTrainingEvent::Preparing("Verifying source model and preparing isolated SFT run…".into()));
+ let dir=match cfg.resume_run{Some(p)=>p,None=>prepare(&cfg)?};set_status(&dir,"running")?;
+ if let Err(e)=train(&dir,&control,&events){let _=set_status(&dir,"recoverable_error");return Err(e)}Ok(())
+}
+fn prepare(cfg:&InstructionTrainingJobConfig)->Result<PathBuf,String>{
+ let src=&cfg.source_run_dir;let sr:serde_json::Value=serde_json::from_slice(&read(&src.join("run.json"),65536)?).map_err(|e|e.to_string())?;
+ if sr["status"]!="evaluated"{return Err("SFT source must be an evaluated pretraining candidate".into())}
+ let tb=read(&src.join("tokenizer.json"),LIMIT)?;let tok:Tokenizer=serde_json::from_slice(&tb).map_err(|e|e.to_string())?;tok.validate().map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;
+ let sb=read(&src.join("dataset-manifest.json"),LIMIT)?;let sh=hex::encode(Sha256::digest(&sb));let source_ckpt=read(&src.join("model.ckpt"),512*1024*1024)?;let source_sha=hex::encode(Sha256::digest(&source_ckpt));
+ let state=load_checkpoint(src.join("model.ckpt"),&th,&sh).map_err(|e|format!("source checkpoint verification failed: {e}"))?;
+ if state.model.config().vocab_size!=tok.vocabulary_size()||state.model.config().context_length<SEQ{return Err("source model vocabulary/context is incompatible with SFT".into())}
+ let ib=read(&cfg.dataset_dir.join("instruction-manifest.json"),LIMIT)?;let im:InstructionDatasetManifest=serde_json::from_slice(&ib).map_err(|e|e.to_string())?;if im.format_version!=1{return Err("unsupported instruction manifest version".into())}
+ let tr=load_supervised_split(cfg.dataset_dir.join("train.jsonl"),&im.train_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;
+ let va=load_supervised_split(cfg.dataset_dir.join("validation.jsonl"),&im.validation_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;
+ let te=load_supervised_split(cfg.dataset_dir.join("test.jsonl"),&im.test_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;
+ fs::create_dir_all(&cfg.runs_dir).map_err(|e|e.to_string())?;let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();let dir=cfg.runs_dir.join(format!("sft-{now}-{}",uuid::Uuid::new_v4()));fs::create_dir(&dir).map_err(|e|e.to_string())?;
+ write(&dir.join("tokenizer.json"),&tb)?;write(&dir.join("instruction-manifest.json"),&ib)?;for n in ["train.jsonl","validation.jsonl","test.jsonl"]{write(&dir.join(n),&read(&cfg.dataset_dir.join(n),32*1024*1024)?)?}
+ let ih=hex::encode(Sha256::digest(&ib));let m=Manifest{version:VERSION,status:"prepared".into(),max_steps:cfg.max_steps,seed:cfg.seed,source:src.clone(),source_sha256:source_sha,instruction_sha256:ih.clone(),train_sha256:tr.split_sha256,validation_sha256:va.split_sha256,test_sha256:te.split_sha256,created:now,validation_loss:None,test_loss:None};write_manifest(&dir,&m)?;
+ let opt=AdamW::new(opt_config(cfg.max_steps),state.model.parameter_count() as usize).map_err(|e|e.to_string())?;let progress=TrainingProgress{optimizer_step:0,tokens_processed:0,next_batch_index:0,seed:cfg.seed,run_config_json:String::new()};
+ let meta=CheckpointMetadata{tokenizer_sha256:th,dataset_manifest_sha256:ih,code_revision:env!("CARGO_PKG_VERSION").into(),created_unix_seconds:now};save_checkpoint(dir.join("model.ckpt"),&state.model,&opt,progress,meta)?;Ok(dir)
+}
+fn opt_config(n:u64)->TrainingConfig{TrainingConfig{learning_rate:1e-4,warmup_steps:n.min(25),total_steps:n,..TrainingConfig::default()}}
+fn train(dir:&Path,control:&Arc<AtomicU8>,events:&Sender<InstructionTrainingEvent>)->Result<(),String>{
+ let m=manifest(dir)?;if m.version!=VERSION||!(1..=100_000).contains(&m.max_steps){return Err("invalid SFT run manifest".into())}
+ let tok:Tokenizer=serde_json::from_slice(&read(&dir.join("tokenizer.json"),LIMIT)?).map_err(|e|e.to_string())?;tok.validate().map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;
+ let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("instruction manifest hash mismatch".into())}let im:InstructionDatasetManifest=serde_json::from_slice(&ib).map_err(|e|e.to_string())?;
+ let tr=load_supervised_split(dir.join("train.jsonl"),&m.train_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;let va=load_supervised_split(dir.join("validation.jsonl"),&m.validation_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;let te=load_supervised_split(dir.join("test.jsonl"),&m.test_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;
+ let source_bytes=read(&m.source.join("model.ckpt"),512*1024*1024)?;if hex::encode(Sha256::digest(&source_bytes))!=m.source_sha256{return Err("source checkpoint changed after SFT run creation".into())}let source_manifest=read(&m.source.join("dataset-manifest.json"),LIMIT)?;let source_hash=hex::encode(Sha256::digest(&source_manifest));let source=load_checkpoint(m.source.join("model.ckpt"),&th,&source_hash).map_err(|e|format!("source checkpoint no longer verifies: {e}"))?;
+ let ckpt=load_checkpoint(dir.join("model.ckpt"),&th,&m.instruction_sha256).map_err(|e|format!("SFT checkpoint verification failed: {e}"))?;if ckpt.model.config()!=source.model.config()||ckpt.progress.seed!=m.seed||ckpt.optimizer.config()!=&opt_config(m.max_steps)||ckpt.progress.optimizer_step>m.max_steps{return Err("SFT checkpoint/source configuration mismatch".into())}
+ let(mut model,mut optimizer,mut progress)=(ckpt.model,ckpt.optimizer,ckpt.progress);let meta=CheckpointMetadata{tokenizer_sha256:th,dataset_manifest_sha256:m.instruction_sha256.clone(),code_revision:env!("CARGO_PKG_VERSION").into(),created_unix_seconds:m.created};let remain=m.max_steps.saturating_sub(progress.optimizer_step);
+ if remain>0{let cfg=InstructionRunConfig{max_steps:remain,checkpoint_interval:10,validation_interval:10};let ctl=control.clone();let ev=events.clone();let path=dir.join("model.ckpt");
+ let summary=run_instruction_training(&mut model,&mut optimizer,&tr,Some(&va),&mut progress,&cfg,move||{let mut announced=false;loop{match ctl.load(Ordering::Acquire){STOP=>return true,PAUSE=>{if !announced{let _=ev.send(InstructionTrainingEvent::Paused);announced=true}thread::sleep(Duration::from_millis(100))},_=>{if announced{let _=ev.send(InstructionTrainingEvent::Resumed)}return false}}}},
+ |model,opt,p|save_checkpoint(&path,model,opt,p.clone(),meta.clone()),|metrics|{let _=events.send(InstructionTrainingEvent::Progress(metrics.clone()));})?;
+ if summary.stopped_early{set_status(dir,"interrupted")?;let _=events.send(InstructionTrainingEvent::Stopped{run_dir:dir.to_path_buf(),steps:progress.optimizer_step});return Ok(())}}
+ let _=events.send(InstructionTrainingEvent::Preparing("Evaluating response-only validation and held-out test splits…".into()));let vl=evaluate_instruction_corpus(&model,&va)?;let tl=evaluate_instruction_corpus(&model,&te)?;if !vl.is_finite()||!tl.is_finite(){return Err("SFT evaluation produced non-finite loss".into())}
+ let mut done=manifest(dir)?;done.validation_loss=Some(vl);done.test_loss=Some(tl);done.status="evaluated".into();write_manifest(dir,&done)?;let _=events.send(InstructionTrainingEvent::CandidateReady{run_dir:dir.to_path_buf(),steps:progress.optimizer_step,validation_loss:vl,test_loss:tl});Ok(())
+}
+fn manifest(p:&Path)->Result<Manifest,String>{serde_json::from_slice(&read(&p.join("run.json"),65536)?).map_err(|e|e.to_string())}
+fn write_manifest(p:&Path,m:&Manifest)->Result<(),String>{write(&p.join("run.json"),&serde_json::to_vec_pretty(m).map_err(|e|e.to_string())?)}
+fn set_status(p:&Path,s:&str)->Result<(),String>{let mut m=manifest(p)?;m.status=s.into();write_manifest(p,&m)}
+fn read(p:&Path,max:u64)->Result<Vec<u8>,String>{let m=fs::metadata(p).map_err(|e|format!("{}: {e}",p.display()))?;if !m.is_file()||m.len()==0||m.len()>max{return Err(format!("{} must be a non-empty file <= {max} bytes",p.display()))}fs::read(p).map_err(|e|e.to_string())}
+fn write(p:&Path,b:&[u8])->Result<(),String>{use std::io::Write;let t=p.with_extension(format!("tmp-{}",uuid::Uuid::new_v4()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&t).map_err(|e|e.to_string())?;f.write_all(b).map_err(|e|e.to_string())?;f.sync_all().map_err(|e|e.to_string())?;if let Err(e)=fs::rename(&t,p){let _=fs::remove_file(t);return Err(e.to_string())}Ok(())}
+pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path>)->Result<Option<PathBuf>,String>{
+ let dir=dir.as_ref();let active=active.as_ref();let m=manifest(dir)?;if m.status!="evaluated"||!m.validation_loss.is_some_and(f32::is_finite)||!m.test_loss.is_some_and(f32::is_finite){return Err("only fully evaluated SFT candidates can be promoted".into())}
+ let tb=read(&dir.join("tokenizer.json"),LIMIT)?;let tok:Tokenizer=serde_json::from_slice(&tb).map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("SFT manifest integrity check failed".into())}
+ let state=load_checkpoint(dir.join("model.ckpt"),&th,&m.instruction_sha256)?;let parent=active.parent().ok_or("active model directory has no parent")?;fs::create_dir_all(parent).map_err(|e|e.to_string())?;let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();let staging=parent.join(format!("active.sft-staging-{stamp}"));fs::create_dir(&staging).map_err(|e|e.to_string())?;
+ let staged=(||->Result<(),String>{write(&staging.join("tokenizer.json"),&tb)?;write(&staging.join("dataset-manifest.json"),&ib)?;save_checkpoint(staging.join("model.ckpt"),&state.model,&state.optimizer,state.progress.clone(),state.metadata.clone())?;NativeLanguageModel::load(&staging).map_err(|e|format!("staged model verification failed: {e:#}"))?;Ok(())})();if let Err(e)=staged{let _=fs::remove_dir_all(&staging);return Err(e)}
+ let backup=if active.exists(){let b=parent.join(format!("active.backup-sft-{stamp}"));fs::rename(active,&b).map_err(|e|{let _=fs::remove_dir_all(&staging);e.to_string()})?;Some(b)}else{None};if let Err(e)=fs::rename(&staging,active){if let Some(b)=&backup{let _=fs::rename(b,active)}let _=fs::remove_dir_all(&staging);return Err(format!("could not activate SFT candidate: {e}"))}Ok(backup)
+}
+#[cfg(test)]mod tests{use super::*;#[test]fn sft_schedule_is_finite(){let c=opt_config(20);assert_eq!(c.total_steps,20);assert!(c.learning_rate_at(0).is_finite()&&c.learning_rate_at(0)>0.0)}}

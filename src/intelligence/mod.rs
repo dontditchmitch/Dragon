@@ -15,6 +15,7 @@ pub mod inference;
 pub mod instruction_dataset;
 pub mod instruction_corpus;
 pub mod instruction_runner;
+pub mod instruction_training_service;
 pub mod tensor;
 pub mod training;
 pub mod training_runner;
@@ -37,6 +38,7 @@ pub use inference::NativeLanguageModel;
 pub use instruction_dataset::{prepare_instruction_dataset, InstructionDatasetManifest, InstructionDatasetRequest, InstructionDatasetSummary, InstructionExample};
 pub use instruction_corpus::{load_supervised_split, InstructionCorpusError, SupervisedCorpus, SupervisedSequence};
 pub use instruction_runner::{evaluate_instruction_corpus, run_instruction_training, InstructionRunConfig, InstructionRunSummary, InstructionTrainingMetrics};
+pub use instruction_training_service::{promote_instruction_candidate, InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig};
 pub use tensor::{Tensor2D, TensorError};
 pub use training::{
     clip_gradients, cross_entropy_with_gradients, cross_entropy_with_masked_gradients, global_gradient_norm, AdamW, AdamWState,
