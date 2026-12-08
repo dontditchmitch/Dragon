@@ -37,7 +37,7 @@ pub use instruction_dataset::{prepare_instruction_dataset, InstructionDatasetMan
 pub use instruction_corpus::{load_supervised_split, InstructionCorpusError, SupervisedCorpus, SupervisedSequence};
 pub use tensor::{Tensor2D, TensorError};
 pub use training::{
-    clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState,
+    clip_gradients, cross_entropy_with_gradients, cross_entropy_with_masked_gradients, global_gradient_norm, AdamW, AdamWState,
     TokenBatch, TokenBatcher, TrainingConfig, TrainingError,
 };
 pub use training_runner::{
