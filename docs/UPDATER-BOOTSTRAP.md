@@ -8,12 +8,12 @@ Set these keys in `config/dragon.toml` after the release service has been provis
 
 ```toml
 auto_update_enabled = true
-update_manifest_url = "https://github.com/OWNER/Dragon-Releases/releases/download/vX.Y.Z/manifest-windows-x86_64.json"
+update_manifest_url = "https://raw.githubusercontent.com/OWNER/Dragon-Releases/dragon-updates/updates/stable/manifest-windows-x86_64.json"
 update_public_key_hex = "<32-byte Ed25519 public key as 64 hex characters>"
 update_channel = "stable"
 ```
 
-The manifest URL is platform-specific: use `manifest-windows-x86_64.json` on Windows or `manifest-linux-x86_64.json` on Linux. The public key is the contents of the `UPDATE-PUBLIC-KEY.txt` asset for that release. The source repository can remain private, but the release asset repository must be public because Dragon clients do not send GitHub credentials. See [the signed release publishing guide](RELEASE-PUBLISHING.md) for setup. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the user's explicit **Download, verify & restart** action.
+The manifest URL is platform-specific: use `manifest-windows-x86_64.json` on Windows or `manifest-linux-x86_64.json` on Linux. The release workflow keeps these URLs current on the public `dragon-updates` branch; replace `stable` with `beta` or `development` for those channels. The public key is the contents of the `UPDATE-PUBLIC-KEY.txt` asset for that release. The source repository can remain private, but the release asset repository must be public because Dragon clients do not send GitHub credentials. See [the signed release publishing guide](RELEASE-PUBLISHING.md) for setup. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the user's explicit **Download, verify & restart** action.
 
 ## Signed release format
 
@@ -25,6 +25,6 @@ After the user approves installation, Dragon re-fetches and verifies the manifes
 
 The updater launches the new Dragon executable with `DRAGON_UPDATE_HEALTH_FILE` and waits for an early startup acknowledgement. If the new process exits or does not acknowledge within the timeout, the updater restores and relaunches the previous executable. The health acknowledgement is an early startup signal, not proof of long-term stability or full UI rendering. The rollback executable is intentionally retained after success; a later cleanup process should remove it only after a longer stable period.
 
-Install `dragon-updater` (or `dragon-updater.exe` on Windows) beside Dragon as part of the initial bootstrap package. The publisher must also host the signed manifest and directly executable packages for each supported target. Until those release artifacts and trusted public key are configured, the Updates page will report that the update source is not configured.
+Install `dragon-updater` (or `dragon-updater.exe` on Windows) beside Dragon as part of the initial bootstrap package. The publisher must also host the signed manifest and directly executable packages for each supported target. Configure the matching fixed manifest URL and public key once; every later tagged release refreshes the manifest at that URL.
 
 Never place the private signing key in Dragon's repository or client configuration. Only the public verification key belongs in `dragon.toml`.
