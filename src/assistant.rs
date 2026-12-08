@@ -282,6 +282,11 @@ impl Engine {
         Ok(Self { jobs: job_sender, events: event_receiver, next_id: 1, model_name, model })
     }
 
+    /// Configure an optional tone-only personality note for subsequent requests.
+    pub fn set_style_note(&mut self, note: Option<String>) {
+        self.style_note = note.filter(|value| !value.trim().is_empty()).map(|value| value.chars().take(400).collect());
+    }
+
     pub fn model_name(&self) -> &str {
         &self.model_name
     }
@@ -324,6 +329,8 @@ pub struct Assistant {
     current_cancel: Option<CancelToken>,
     /// Latest complete partial-response snapshot from the active generation.
     streaming_reply: String,
+    /// Bounded style-only system note derived from enabled personality traits.
+    style_note: Option<String>,
 }
 
 impl Assistant {
@@ -350,6 +357,7 @@ impl Assistant {
             pending: None,
             current_cancel: None,
             streaming_reply: String::new(),
+            style_note: None,
         })
     }
 
@@ -415,7 +423,11 @@ impl Assistant {
         // Keep the bounded in-memory history intact here. The native backend
         // applies the actual tokenizer/context limit and preserves system
         // instructions; a character-based pre-trim could discard them first.
-        let request = GenerationRequest::new(proposed.clone(), MAX_REPLY_TOKENS);
+        let mut request_messages = proposed.clone();
+        if let Some(note) = &self.style_note {
+            request_messages.insert(0, ChatMessage { role: ChatRole::System, content: note.clone() });
+        }
+        let request = GenerationRequest::new(request_messages, MAX_REPLY_TOKENS);
         let cancel = request.cancel.clone();
         match self.engine.submit(request) {
             Ok(id) => {
