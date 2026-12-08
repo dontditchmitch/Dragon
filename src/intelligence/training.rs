@@ -419,6 +419,36 @@ mod tests {
     }
 
     #[test]
+    fn masked_cross_entropy_ignores_prompt_targets_and_normalizes_supervised_rows() {
+        let logits = Tensor2D::from_vec(
+            2, 3, vec![3.0, 0.0, -1.0, 0.0, 1.0, 2.0],
+        ).unwrap();
+        let (masked_loss, gradients) =
+            cross_entropy_with_masked_gradients(&logits, &[0, 2], &[false, true]).unwrap();
+        let (expected_loss, expected_gradient) = cross_entropy_with_gradients(
+            &Tensor2D::from_vec(1, 3, vec![0.0, 1.0, 2.0]).unwrap(), &[2],
+        ).unwrap();
+        assert!((masked_loss - expected_loss).abs() < 1e-6);
+        assert!(gradients.as_slice()[..3].iter().all(|value| *value == 0.0));
+        for (actual, expected) in gradients.as_slice()[3..].iter().zip(expected_gradient.as_slice()) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn masked_cross_entropy_rejects_empty_or_misaligned_masks() {
+        let logits = Tensor2D::zeros(2, 4).unwrap();
+        assert!(matches!(
+            cross_entropy_with_masked_gradients(&logits, &[0, 1], &[false, false]),
+            Err(TrainingError::EmptyBatch)
+        ));
+        assert!(matches!(
+            cross_entropy_with_masked_gradients(&logits, &[0, 1], &[true]),
+            Err(TrainingError::ShapeMismatch)
+        ));
+    }
+
+    #[test]
     fn cross_entropy_rejects_invalid_targets_and_shapes() {
         let logits = Tensor2D::zeros(1, 4).unwrap();
         assert!(matches!(cross_entropy_with_gradients(&logits, &[4]),
