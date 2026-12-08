@@ -105,6 +105,21 @@ impl GenerationRequest {
 pub trait LanguageModel: Send + Sync {
     fn name(&self) -> &str;
     fn generate(&self, request: &GenerationRequest) -> Result<String>;
+
+    /// Stream complete decoded snapshots as generation advances. The default
+    /// keeps existing backends source-compatible; token-native backends should
+    /// override this to publish incremental output.
+    fn generate_stream(
+        &self,
+        request: &GenerationRequest,
+        on_update: &mut dyn FnMut(&str),
+    ) -> Result<String> {
+        let text = self.generate(request)?;
+        if !text.is_empty() && !request.cancel.is_cancelled() {
+            on_update(&text);
+        }
+        Ok(text)
+    }
 }
 
 /// Honest placeholder used when no usable model is installed. It carries the
@@ -169,6 +184,9 @@ struct Job {
 
 #[derive(Debug)]
 pub enum Event {
+    /// A full, replaceable snapshot of the partial response. Snapshots avoid
+    /// corrupting multi-byte UTF-8 when a tokenizer emits byte fragments.
+    Progress { id: u64, text: String },
     Finished { id: u64, text: String },
     Failed { id: u64, error: String },
     /// The request was cancelled; any text the backend produced is discarded.
@@ -206,7 +224,15 @@ impl Engine {
                     // A crashing backend must fail the request, not silently kill
                     // the worker and leave the UI waiting forever.
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        model.generate(&request)
+                        let mut publish = |text: &str| {
+                            if !request.cancel.is_cancelled() {
+                                let _ = event_sender.send(Event::Progress {
+                                    id,
+                                    text: text.to_string(),
+                                });
+                            }
+                        };
+                        model.generate_stream(&request, &mut publish)
                     }));
                     let event = if request.cancel.is_cancelled() {
                         Event::Cancelled { id }
@@ -265,6 +291,8 @@ pub struct Assistant {
     pending: Option<u64>,
     /// Cancellation flag of the request currently in flight, if any.
     current_cancel: Option<CancelToken>,
+    /// Latest complete partial-response snapshot from the active generation.
+    streaming_reply: String,
 }
 
 impl Assistant {
@@ -290,6 +318,7 @@ impl Assistant {
             notice: None,
             pending: None,
             current_cancel: None,
+            streaming_reply: String::new(),
         })
     }
 
@@ -299,6 +328,11 @@ impl Assistant {
 
     pub fn is_busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Current partial response while the model is generating.
+    pub fn streaming_reply(&self) -> &str {
+        &self.streaming_reply
     }
 
     /// True after Stop was pressed, until the worker has actually let go.
@@ -349,6 +383,7 @@ impl Assistant {
             Ok(id) => {
                 self.pending = Some(id);
                 self.current_cancel = Some(cancel);
+                self.streaming_reply.clear();
                 self.messages = proposed;
                 self.trim_history();
                 self.notice = None;
@@ -365,8 +400,12 @@ impl Assistant {
     pub fn poll(&mut self, database: &Database) {
         for event in self.engine.poll() {
             match event {
+                Event::Progress { id, text } if Some(id) == self.pending => {
+                    self.streaming_reply = text;
+                }
                 Event::Finished { id, text } if Some(id) == self.pending => {
                     self.pending = None;
+                    self.streaming_reply.clear();
                     self.current_cancel = None;
                     if text.trim().is_empty() {
                         // An empty bubble helps nobody and would be saved forever.
@@ -386,11 +425,13 @@ impl Assistant {
                 }
                 Event::Failed { id, error } if Some(id) == self.pending => {
                     self.pending = None;
+                    self.streaming_reply.clear();
                     self.current_cancel = None;
                     self.notice = Some(error);
                 }
                 Event::Cancelled { id } if Some(id) == self.pending => {
                     self.pending = None;
+                    self.streaming_reply.clear();
                     self.current_cancel = None;
                     self.notice = Some("Stopped.".into());
                 }
