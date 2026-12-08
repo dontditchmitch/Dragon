@@ -412,7 +412,10 @@ impl Assistant {
         let message_id = database.add_message(self.conversation, self.origin, ChatRole::User.as_str(), text)?;
         let mut proposed = self.messages.clone();
         proposed.push(ChatMessage { role: ChatRole::User, content: text.to_string() });
-        let request = GenerationRequest::new(fit_to_budget(&proposed, CONTEXT_BUDGET_CHARS), MAX_REPLY_TOKENS);
+        // Keep the bounded in-memory history intact here. The native backend
+        // applies the actual tokenizer/context limit and preserves system
+        // instructions; a character-based pre-trim could discard them first.
+        let request = GenerationRequest::new(proposed.clone(), MAX_REPLY_TOKENS);
         let cancel = request.cancel.clone();
         match self.engine.submit(request) {
             Ok(id) => {
@@ -478,6 +481,14 @@ impl Assistant {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generation_options_reject_out_of_range_values() {
+        assert!(GenerationOptions { temperature: -0.1, ..GenerationOptions::default() }.validate().is_err());
+        assert!(GenerationOptions { top_p: 0.0, ..GenerationOptions::default() }.validate().is_err());
+        assert!(GenerationOptions { repetition_penalty: 0.5, ..GenerationOptions::default() }.validate().is_err());
+        assert!(GenerationOptions::default().validate().is_ok());
+    }
+
     use super::*;
     use std::{sync::atomic::AtomicUsize, time::Duration};
 
