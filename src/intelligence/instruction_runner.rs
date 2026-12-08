@@ -169,7 +169,7 @@ mod tests {
         }
     }
     fn model() -> DecoderModel {
-        DecoderModel::new(ModelConfig { vocab_size: 8, context_length: 8, hidden_size: 8,
+        DecoderModel::new(ModelConfig { vocab_size: 256, context_length: 8, hidden_size: 8,
             num_layers: 1, num_attention_heads: 2, intermediate_size: 16 }, 17).unwrap()
     }
     #[test]
