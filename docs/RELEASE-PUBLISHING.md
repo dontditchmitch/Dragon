@@ -1,8 +1,8 @@
 # Signed release publishing and first-install bootstrap
 
-Dragon's source repository can remain private. The desktop updater cannot authenticate to a private GitHub repository, so release binaries and signed manifests are published to a separate **public, asset-only release repository**. No Dragon source code is copied to that repository.
+Dragon clients download updates from public GitHub Release assets. A public source repository can host its own release assets. If the source repository is private, publish to a separate **public release repository** because clients do not send GitHub credentials.
 
-The workflow currently builds Windows x86_64 and Linux x86_64. Each platform gets a directly executable Dragon binary for in-place updates, the independent updater executable, and a bootstrap archive containing both executables plus setup documentation.
+The workflow builds Windows x86_64 and Linux x86_64. Pushing a matching `v*` tag starts it automatically; it can also be run manually from Actions. Each platform gets a directly executable Dragon binary for in-place updates, the independent updater executable, and a bootstrap archive containing both executables plus setup documentation.
 
 ## 1. Create the public release repository
 
@@ -49,7 +49,7 @@ The release workflow rejects a tag unless it exactly matches the package version
 
 Open **Actions → Dragon Signed Release → Run workflow** after pushing an existing source tag. Choose the tag, select `stable`, `beta`, or `development`, and supply the minimum supported version. Publication is deliberately manual; creating or pushing a source tag does not publish a release. The selected source tag must exist in the private source repository and match `Cargo.toml`.
 
-The workflow:
+The workflow defaults to the source repository as the release host. For a private source repository, set the public release repository and token above. It then:
 
 1. Builds `dragon` and `dragon-updater` on Windows and Ubuntu.
 2. Creates platform bootstrap archives containing both executables and the relevant setup files.
@@ -69,7 +69,7 @@ After a release succeeds, the public release repository contains:
 - Direct Dragon and updater executables
 - Windows `.zip` and Linux `.tar.gz` bootstrap archives
 
-Copy the 64-character public key from `UPDATE-PUBLIC-KEY.txt`. Configure the platform-specific manifest URL and public key in `config/dragon.toml`.
+Copy the 64-character public key from `UPDATE-PUBLIC-KEY.txt`. Configure the platform-specific manifest URL and public key in Settings → GitHub live updates (or `config/dragon.toml`). Use `https://raw.githubusercontent.com/OWNER/REPO/dragon-updates/updates/stable/manifest-windows-x86_64.json` on Windows and the matching Linux filename on Linux. Replace `stable` with the selected channel.
 
 Windows example:
 
