@@ -1,4 +1,5 @@
 ## Unreleased
+- Add a local personality profile with bounded submitted traits/quirks, deterministic generic style derivation, and a 400-character tone-only system note. Personality refresh runs through an isolated Manager/SubManager worker; candidate weight-shift suggestions are stored as pending proposals and never modify model weights. Explicit approvals remain separate from training and evaluation.
 - Remove the earlier character-count pre-trim before inference so tokenizer-aware context packing, rather than approximate character counts, decides which conversation turns fit.
 - Add configurable native decoding controls: temperature, nucleus (top-p) sampling, recent-output repetition penalty, and a reproducible sampling seed. Settings apply to the next reply and remain backward-compatible with older configuration files.
 - Improve native inference context packing using the model's actual token window: preserve Dragon's core instruction and system messages, discard oldest conversational turns first, and retain the newest turn when truncation is unavoidable.
