@@ -4,7 +4,7 @@ use crate::{
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
     intelligence::{prepare_dataset, DatasetPrepareRequest, TrainingMetrics},
-    intelligence::training_service::{promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig},
+    intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
 };
 use eframe::egui;
 
@@ -41,6 +41,8 @@ pub struct DragonApp {
     training_candidate: Option<std::path::PathBuf>,
     training_validation_loss: Option<f32>,
     training_test_loss: Option<f32>,
+    resumable_runs: Vec<TrainingRunInfo>,
+    resume_runs_status: String,
 }
 
 impl DragonApp {
@@ -68,6 +70,8 @@ impl DragonApp {
             training_candidate: None,
             training_validation_loss: None,
             training_test_loss: None,
+            resumable_runs: Vec::new(),
+            resume_runs_status: "Saved runs have not been scanned yet.".into(),
         }
     }
 
@@ -264,8 +268,6 @@ impl DragonApp {
                     Ok(event) => received.push(event),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        // The worker exited without a final event (for example it
-                        // panicked). Without this the job would look active forever.
                         worker_gone = true;
                         break;
                     }
@@ -282,9 +284,11 @@ impl DragonApp {
                 TrainingEvent::Paused => self.training_status = "Training paused".into(),
                 TrainingEvent::Resumed => self.training_status = "Training resumed".into(),
                 TrainingEvent::CandidateReady { run_dir, steps, validation_loss, test_loss, tokens_per_second } => {
-                    self.training_status = format!(
-                        "Candidate evaluated successfully: {steps} steps, {tokens_per_second:.1} tokens/sec"
-                    );
+                    self.training_status = if tokens_per_second > 0.0 {
+                        format!("Candidate evaluated successfully: {steps} total steps, {tokens_per_second:.1} tokens/sec in the latest run segment")
+                    } else {
+                        format!("Candidate evaluated successfully: {steps} total steps; no additional training was needed before evaluation")
+                    };
                     self.training_candidate = Some(run_dir);
                     self.training_validation_loss = Some(validation_loss);
                     self.training_test_loss = Some(test_loss);
@@ -292,7 +296,6 @@ impl DragonApp {
                     self.training_paused = false;
                 }
                 TrainingEvent::Stopped { checkpoint, steps } => {
-                    // A run stopped before its first step has no checkpoint on disk.
                     let saved = checkpoint.filter(|_| steps > 0);
                     self.training_status = format!(
                         "Training stopped after {steps} steps. Checkpoint: {}. This run is not eligible for promotion.",
@@ -309,7 +312,7 @@ impl DragonApp {
             }
         }
         if worker_gone && self.training_job.is_some() {
-            self.training_status = "Training failed: the training worker exited unexpectedly. See the logs for details.".into();
+            self.training_status = "Training failed: the worker exited unexpectedly. See the logs for details.".into();
             self.training_job = None;
             self.training_paused = false;
         }
@@ -414,9 +417,9 @@ impl DragonApp {
         ui.add_space(10.0);
         ui.heading("2. Train and evaluate a native model");
         ui.label("The first integrated training profile is intentionally small for CPU-only and low-memory devices: 512-token maximum vocabulary, 128-token context, 64 hidden dimensions, and 2 Transformer layers.");
-        ui.label("For safety, this initial trainer accepts up to 2 MiB of training text and 512 KiB each for validation and test text. It uses bounded disk-backed batches and saves resumable checkpoints every 100 steps.");
+        ui.label("For safety, this initial trainer accepts up to 2 MiB of training text and 512 KiB each for validation and test text. It uses bounded disk-backed batches and saves resumable checkpoints every 10 steps.");
         ui.horizontal(|ui| {
-            ui.label("Additional training steps");
+            ui.label("Total training steps");
             ui.add(egui::TextEdit::singleline(&mut self.training_steps).desired_width(100.0));
         });
         let steps = self.training_steps.trim().parse::<u64>().ok()
@@ -429,6 +432,9 @@ impl DragonApp {
         let mut resume_training = false;
         let mut stop_training = false;
         let mut promote = false;
+        let mut refresh_runs = false;
+        let mut resume_target: Option<std::path::PathBuf> = None;
+        let mut restore_candidate_target: Option<(std::path::PathBuf, f32, f32)> = None;
         ui.horizontal_wrapped(|ui| {
             if self.training_job.is_none() {
                 start_training = ui.add_enabled(
@@ -448,6 +454,81 @@ impl DragonApp {
             }
         });
 
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.heading("Saved runs and evaluated candidates");
+            ui.label("Runs are stored locally with their tokenizer, dataset manifest, token corpora, and integrity-checked model/optimizer checkpoint.");
+            if ui.add_enabled(self.training_job.is_none(), egui::Button::new("Scan saved runs")).clicked() { refresh_runs = true; }
+            ui.label(&self.resume_runs_status);
+            if self.resumable_runs.is_empty() {
+                ui.label("No verified saved runs found. Interrupted runs appear after their first checkpoint; evaluated candidates remain available until promoted.");
+            } else {
+                for run in self.resumable_runs.iter().take(8) {
+                    let name = run.run_dir.file_name().and_then(|v| v.to_str()).unwrap_or("saved run");
+                    if run.status == "evaluated" {
+                        if let (Some(validation), Some(test)) = (run.validation_loss, run.test_loss) {
+                            let label = format!("Restore candidate {name} — validation {validation:.4}, test {test:.4}");
+                            if self.training_job.is_some() {
+                                ui.label(label);
+                            } else if ui.button(label).clicked() {
+                                restore_candidate_target = Some((run.run_dir.clone(), validation, test));
+                            }
+                        } else {
+                            ui.label(format!("{name} — evaluated candidate is missing persisted metrics"));
+                        }
+                    } else {
+                        let label = format!("Resume {name} — step {}/{} ({})", run.completed_steps, run.max_steps, run.status);
+                        if self.training_job.is_some() {
+                            ui.label(label);
+                        } else if ui.button(label).clicked() {
+                            resume_target = Some(run.run_dir.clone());
+                        }
+                    }
+                }
+            }
+        });
+
+        if refresh_runs {
+            match AppPaths::discover() {
+                Ok(paths) => match find_resumable_runs(paths.data.join("models").join("runs")) {
+                    Ok(runs) => {
+                        self.resume_runs_status = format!("Found {} verified saved run(s) and candidate(s).", runs.len());
+                        self.resumable_runs = runs;
+                    }
+                    Err(error) => self.resume_runs_status = format!("Could not scan saved runs: {error}"),
+                },
+                Err(error) => self.resume_runs_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+
+        if let Some((run_dir, validation_loss, test_loss)) = restore_candidate_target {
+            self.training_candidate = Some(run_dir.clone());
+            self.training_validation_loss = Some(validation_loss);
+            self.training_test_loss = Some(test_loss);
+            self.training_status = format!("Restored evaluated candidate {}. Review its held-out losses and promote only if appropriate.", run_dir.display());
+        }
+
+        if let Some(run_dir) = resume_target {
+            match AppPaths::discover() {
+                Ok(paths) => {
+                    self.training_candidate = None;
+                    self.training_progress = None;
+                    self.training_validation_loss = None;
+                    self.training_test_loss = None;
+                    self.training_paused = false;
+                    self.training_status = format!("Restoring saved run {}…", run_dir.display());
+                    self.training_job = Some(TrainingJob::start(TrainingJobConfig {
+                        dataset_dir: std::path::PathBuf::new(),
+                        runs_dir: paths.data.join("models").join("runs"),
+                        max_steps: steps.unwrap_or(500),
+                        seed: 42,
+                        resume_run: Some(run_dir),
+                    }));
+                }
+                Err(error) => self.training_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+
         if start_training {
             match AppPaths::discover() {
                 Ok(paths) => {
@@ -462,6 +543,7 @@ impl DragonApp {
                         runs_dir: paths.data.join("models").join("runs"),
                         max_steps: steps.unwrap(),
                         seed: 42,
+                        resume_run: None,
                     }));
                 }
                 Err(error) => self.training_status = format!("Could not resolve Dragon data directory: {error}"),
@@ -523,7 +605,9 @@ impl DragonApp {
         ui.label("• Raw datasets and prepared splits remain at the paths you choose; they are not uploaded.");
         ui.label("• Dataset provenance, source hashes, split hashes, and record counts are stored in dataset-manifest.json.");
         ui.label("• Tokenizer, token corpora, and checkpoints are stored under Dragon's local data directory, not in Git.");
-        ui.label("• Stopping saves a checkpoint but does not make a partial run eligible for promotion.");
+        ui.label("• Checkpoints are saved every 10 optimizer steps and after a stop request; the previous checkpoint is retained as a backup.");
+        ui.label("• Restart Dragon, scan saved runs, and select Resume to restore model weights, AdamW moments, progress cursor, tokenizer, and exact token corpora.");
+        ui.label("• Partial runs remain ineligible for promotion until resumed through the configured step limit and evaluated.");
     }
 
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {

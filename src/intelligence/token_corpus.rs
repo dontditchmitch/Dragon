@@ -74,6 +74,31 @@ impl TokenCorpus {
     pub fn token_count(&self) -> u64 { self.token_count }
     pub fn path(&self) -> &Path { &self.path }
 
+    /// Read a bounded corpus into memory. Intended for the small held-out
+    /// validation/test splits; the training corpus remains disk-backed.
+    pub fn read_all(&self, maximum_tokens: u64) -> Result<Vec<u32>, TokenCorpusError> {
+        if self.token_count > maximum_tokens {
+            return Err(TokenCorpusError::InvalidFormat("corpus exceeds in-memory read limit"));
+        }
+        let count = usize::try_from(self.token_count)
+            .map_err(|_| TokenCorpusError::InvalidFormat("token count does not fit memory index"))?;
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(HEADER_BYTES))?;
+        let mut values = Vec::with_capacity(count);
+        let mut bytes = [0_u8; 64 * 1024];
+        let mut remaining = count;
+        while remaining > 0 {
+            let token_count = remaining.min(bytes.len() / 4);
+            let byte_count = token_count * 4;
+            file.read_exact(&mut bytes[..byte_count])?;
+            values.extend(bytes[..byte_count].chunks_exact(4).map(|chunk| {
+                u32::from_le_bytes(chunk.try_into().expect("four-byte token"))
+            }));
+            remaining -= token_count;
+        }
+        Ok(values)
+    }
+
     /// Return the deterministic batch at a zero-based index in one corpus pass.
     /// Only batch_size * sequence_length + 1 tokens are read.
     pub fn batch_at(
@@ -180,6 +205,17 @@ mod tests {
         let next = corpus.batch_at(1, 2, 2).unwrap();
         assert_eq!(next.inputs, vec![14, 15, 16, 17]);
         assert_eq!(corpus.sha256().unwrap().len(), 64);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn bounded_read_all_returns_exact_tokens_and_enforces_limit() {
+        let path = temp_path("read-all");
+        let expected: Vec<u32> = (0..257).collect();
+        write_token_corpus(&path, expected.iter().copied()).unwrap();
+        let corpus = TokenCorpus::open(&path).unwrap();
+        assert_eq!(corpus.read_all(257).unwrap(), expected);
+        assert!(corpus.read_all(256).is_err());
         std::fs::remove_file(path).unwrap();
     }
 
