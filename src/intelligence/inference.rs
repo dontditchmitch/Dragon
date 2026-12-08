@@ -95,50 +95,80 @@ impl NativeLanguageModel {
         &self.artifact_dir
     }
 
-    fn next_token(&self, context: &[u32]) -> Result<u32> {
-        let logits = self.model.forward_last(context, 0)
+    fn next_token(&self, context: &[u32], generated: &[u32]) -> Result<u32> {
+        let mut logits = self.model.forward_last(context, 0)
             .context("run Dragon Transformer inference pass")?;
+        // Penalize only recent generated tokens, never words in the prompt.
+        const REPETITION_PENALTY: f32 = 1.12;
+        const REPETITION_WINDOW: usize = 64;
+        for token in generated.iter().rev().take(REPETITION_WINDOW) {
+            if let Some(value) = logits.get_mut(*token as usize) {
+                *value = if *value > 0.0 { *value / REPETITION_PENALTY }
+                    else { *value * REPETITION_PENALTY };
+            }
+        }
         let mut best_token = 0_u32;
         let mut best_logit = f32::NEG_INFINITY;
         for (token, value) in logits.into_iter().enumerate() {
-            if !value.is_finite() {
-                bail!("model produced non-finite next-token logits");
-            }
-            if value > best_logit {
-                best_logit = value;
-                best_token = token as u32;
-            }
+            if !value.is_finite() { bail!("model produced non-finite next-token logits"); }
+            if value > best_logit { best_logit = value; best_token = token as u32; }
         }
         Ok(best_token)
     }
 
+    /// Pack the conversation against the model's real token context window.
+    /// The core instruction and system messages take priority; oldest dialogue
+    /// turns are removed first. An oversized newest turn keeps its trailing tokens.
     fn prompt_tokens(&self, request: &GenerationRequest) -> Result<Vec<u32>> {
-        let mut prompt = String::from(
-            "You are Dragon, a local assistant. Be clear, honest, and helpful. Do not claim actions or knowledge you do not have.\n",
-        );
+        let context_limit = self.model.config().context_length;
+        let generation_limit = request.max_tokens.min(MAX_GENERATION_TOKENS)
+            .min(context_limit.saturating_sub(1));
+        let prompt_limit = context_limit.saturating_sub(generation_limit).max(1);
+        let mut base = self.tokenizer.encode(
+            "You are Dragon, a local assistant. Be clear, honest, and helpful. Do not claim actions or knowledge you do not have.\\n",
+        ).context("tokenize Dragon system instruction")?;
+        if base.len() >= prompt_limit {
+            base.truncate(prompt_limit);
+            return Ok(base);
+        }
+
+        let mut system = Vec::new();
+        let mut turns = Vec::new();
         for message in &request.messages {
             let role = match message.role {
                 ChatRole::System => "System",
                 ChatRole::User => "User",
                 ChatRole::Assistant => "Assistant",
             };
-            prompt.push_str(role);
-            prompt.push_str(":\n");
-            prompt.push_str(&message.content);
-            prompt.push_str("\n");
+            let encoded = self.tokenizer.encode(&format!("{role}:\\n{}\\n", message.content))
+                .context("tokenize assistant conversation message")?;
+            if message.role == ChatRole::System { system.push(encoded); }
+            else { turns.push(encoded); }
         }
-        prompt.push_str("Assistant:\n");
-        let mut tokens = self.tokenizer.encode(&prompt)
-            .context("tokenize assistant conversation")?;
-        let context_limit = self.model.config().context_length;
-        let generation_limit = request.max_tokens
-            .min(MAX_GENERATION_TOKENS)
-            .min(context_limit.saturating_sub(1));
-        let prompt_limit = context_limit.saturating_sub(generation_limit).max(1);
-        if tokens.len() > prompt_limit {
-            tokens.drain(..tokens.len() - prompt_limit);
+
+        let mut system_tokens: Vec<u32> = system.into_iter().flatten().collect();
+        let system_budget = prompt_limit.saturating_sub(base.len());
+        if system_tokens.len() > system_budget {
+            system_tokens.drain(..system_tokens.len() - system_budget);
         }
-        Ok(tokens)
+        base.extend(system_tokens);
+
+        let mut selected = Vec::new();
+        let mut remaining = prompt_limit.saturating_sub(base.len());
+        for turn in turns.into_iter().rev() {
+            if turn.len() <= remaining {
+                remaining -= turn.len();
+                selected.push(turn);
+            } else if selected.is_empty() && remaining > 0 {
+                selected.push(turn[turn.len().saturating_sub(remaining)..].to_vec());
+                break;
+            } else { break; }
+        }
+        for turn in selected.into_iter().rev() { base.extend(turn); }
+        let suffix = self.tokenizer.encode("Assistant:\\n")
+            .context("tokenize assistant response prefix")?;
+        if base.len() + suffix.len() <= prompt_limit { base.extend(suffix); }
+        Ok(base)
     }
 }
 
@@ -169,7 +199,7 @@ impl LanguageModel for NativeLanguageModel {
             if request.cancel.is_cancelled() {
                 break;
             }
-            let next = self.next_token(&tokens)?;
+            let next = self.next_token(&tokens, &generated)?;
             tokens.push(next);
             generated.push(next);
 
@@ -271,6 +301,30 @@ mod tests {
         assert!(reply.chars().count() <= 4);
         assert!(!snapshots.is_empty());
         assert_eq!(snapshots.last().map(String::as_str), Some(reply.as_str()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn prompt_budget_keeps_core_instruction_and_newest_turn() {
+        let dir = fixture();
+        let model = NativeLanguageModel::load(&dir).unwrap();
+        let request = GenerationRequest {
+            messages: vec![
+                ChatMessage { role: ChatRole::User, content: "oldest-turn-should-drop".repeat(8) },
+                ChatMessage { role: ChatRole::Assistant, content: "older-answer".repeat(8) },
+                ChatMessage { role: ChatRole::System, content: "system-rule".into() },
+                ChatMessage { role: ChatRole::User, content: "LATEST-QUESTION".into() },
+            ],
+            max_tokens: 4,
+            cancel: CancelToken::default(),
+        };
+        let tokens = model.prompt_tokens(&request).unwrap();
+        assert!(tokens.len() <= model.model.config().context_length - 4);
+        let decoded = model.tokenizer.decode_lossy(&tokens).unwrap();
+        assert!(decoded.contains("You are Dragon"));
+        assert!(decoded.contains("LATEST-QUESTION"));
+        assert!(decoded.contains("system-rule"));
+        assert!(!decoded.contains("oldest-turn-should-drop"));
         fs::remove_dir_all(dir).unwrap();
     }
 
