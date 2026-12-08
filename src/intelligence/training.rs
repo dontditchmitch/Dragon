@@ -112,10 +112,20 @@ pub fn cross_entropy_with_gradients(
     logits: &Tensor2D,
     targets: &[u32],
 ) -> Result<(f32, Tensor2D), TrainingError> {
-    if logits.rows() != targets.len() {
+    cross_entropy_with_masked_gradients(logits, targets, &vec![true; targets.len()])
+}
+
+/// Stable mean cross-entropy over only enabled target positions. Masked rows
+/// contribute neither loss nor gradient; the denominator is supervised tokens.
+pub fn cross_entropy_with_masked_gradients(
+    logits: &Tensor2D,
+    targets: &[u32],
+    loss_mask: &[bool],
+) -> Result<(f32, Tensor2D), TrainingError> {
+    if logits.rows() != targets.len() || targets.len() != loss_mask.len() {
         return Err(TrainingError::ShapeMismatch);
     }
-    if targets.is_empty() {
+    if targets.is_empty() || !loss_mask.iter().any(|enabled| *enabled) {
         return Err(TrainingError::EmptyBatch);
     }
     if !logits.as_slice().iter().all(|value| value.is_finite()) {
@@ -124,13 +134,16 @@ pub fn cross_entropy_with_gradients(
 
     let batch = logits.rows();
     let vocabulary = logits.cols();
+    let supervised = loss_mask.iter().filter(|enabled| **enabled).count();
     let mut loss = 0.0_f64;
-    let mut gradients = Vec::with_capacity(batch * vocabulary);
+    let mut gradients = vec![0.0_f32; batch.checked_mul(vocabulary)
+        .ok_or(TrainingError::InvalidConfig("logit gradient size overflow"))?];
     for (row, target) in targets.iter().enumerate() {
         let target_index = *target as usize;
         if target_index >= vocabulary {
             return Err(TrainingError::InvalidTarget { target: *target, vocabulary });
         }
+        if !loss_mask[row] { continue; }
         let row_start = row * vocabulary;
         let values = &logits.as_slice()[row_start..row_start + vocabulary];
         let maximum = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -146,11 +159,11 @@ pub fn cross_entropy_with_gradients(
         for (index, exponential) in exponentials.into_iter().enumerate() {
             let probability = exponential as f64 / denominator;
             let derivative = probability - (if index == target_index { 1.0 } else { 0.0 });
-            gradients.push((derivative / batch as f64) as f32);
+            gradients[row_start + index] = (derivative / supervised as f64) as f32;
         }
     }
     Ok((
-        (loss / batch as f64) as f32,
+        (loss / supervised as f64) as f32,
         Tensor2D::from_vec(batch, vocabulary, gradients)
             .map_err(|_| TrainingError::ShapeMismatch)?,
     ))
