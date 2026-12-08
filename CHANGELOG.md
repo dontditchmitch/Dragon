@@ -1,4 +1,5 @@
 ## Unreleased
+- Clarified and constrained the current GitHub update rollout to the running Main Body installation only; connected Dragon instances are not updated or restarted.
 - Added an in-app GitHub live-update settings page for the signed manifest URL, trusted public key, update channel, and automatic check preference.
 - Added tag-triggered Windows/Linux signed release publishing and fixed channel manifest URLs on a dedicated `dragon-updates` branch. Clients can discover later releases without changing their configured manifest URL.
 - Add end-to-end instruction dataset preparation in a background worker and integrate response-only supervised fine-tuning as an isolated background job initialized from a verified evaluated Dragon checkpoint. SFT artifacts, source-checkpoint identity, optimizer state, sequence cursor, periodic recovery checkpoints, response-only validation/test evaluation, and explicit staged promotion are persisted independently from pretraining; the previous active model is retained for rollback.
