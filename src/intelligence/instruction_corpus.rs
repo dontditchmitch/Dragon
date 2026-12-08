@@ -247,6 +247,7 @@ mod tests {
         let bytes = format!("{}\n", example("Question", "Answer"));
         let path = temp_file(&bytes);
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
+        let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
         assert!(matches!(
             load_supervised_split(&path, &"0".repeat(64), &tokenizer, 512, &fixture_manifest(&hash, false)),
             Err(InstructionCorpusError::IntegrityMismatch)
