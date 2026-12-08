@@ -3,7 +3,7 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
-    intelligence::{prepare_dataset, DatasetPrepareRequest, TrainingMetrics},
+    intelligence::{prepare_dataset, DatasetPrepareRequest, TrainingMetrics, prepare_instruction_dataset, InstructionDatasetRequest},
     intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
     intelligence::{InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig, promote_instruction_candidate},
 };
@@ -56,6 +56,14 @@ pub struct DragonApp {
     sft_progress: Option<crate::intelligence::InstructionTrainingMetrics>,
     sft_validation_loss: Option<f32>,
     sft_test_loss: Option<f32>,
+    sft_input_jsonl: String,
+    sft_dataset_name: String,
+    sft_language: String,
+    sft_output_dir: String,
+    sft_contains_private: bool,
+    sft_private_authorized: bool,
+    sft_prepare_job: Option<std::sync::mpsc::Receiver<String>>,
+    sft_prepare_status: Option<String>,
 }
 
 impl DragonApp {
@@ -90,6 +98,10 @@ impl DragonApp {
             sft_steps: "200".into(), sft_resume_run: String::new(), sft_job: None,
             sft_candidate: None, sft_status: "No SFT run started".into(),
             sft_progress: None, sft_validation_loss: None, sft_test_loss: None,
+            sft_input_jsonl: String::new(), sft_dataset_name: "Dragon instruction corpus".into(),
+            sft_language: "en".into(), sft_output_dir: String::new(),
+            sft_contains_private: false, sft_private_authorized: false,
+            sft_prepare_job: None, sft_prepare_status: None,
         }
     }
 
@@ -351,6 +363,22 @@ impl DragonApp {
         }
     }
 
+    fn poll_sft_dataset(&mut self) {
+        let Some(receiver) = &self.sft_prepare_job else { return };
+        match receiver.try_recv() {
+            Ok(status) => {
+                if status.starts_with("Prepared ") { self.sft_dataset_dir = self.sft_output_dir.clone(); }
+                self.sft_prepare_status = Some(status);
+                self.sft_prepare_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sft_prepare_status = Some("Instruction dataset preparation failed: worker exited unexpectedly.".into());
+                self.sft_prepare_job = None;
+            }
+        }
+    }
+
     fn poll_sft(&mut self) {
         let mut received = Vec::new();
         let mut disconnected = false;
@@ -399,7 +427,53 @@ impl DragonApp {
         ui.separator();
         ui.heading("3. Supervised instruction fine-tuning");
         ui.label("Fine-tune an evaluated Dragon pretraining candidate with curated instruction/response examples. Prompt tokens are context only; loss is applied to response tokens.");
-        ui.label("Prepare the instruction dataset first. Required files: instruction-manifest.json, train.jsonl, validation.jsonl, test.jsonl.");
+        ui.label("Prepare a curated JSONL instruction/response file. Each record needs instruction, response, source_id, source, and license fields.");
+        ui.label("Input JSONL path:");
+        ui.text_edit_singleline(&mut self.sft_input_jsonl);
+        ui.horizontal(|ui| {
+            ui.label("Dataset name"); ui.text_edit_singleline(&mut self.sft_dataset_name);
+            ui.label("Language"); ui.text_edit_singleline(&mut self.sft_language);
+        });
+        ui.label("Prepared dataset output directory:");
+        ui.text_edit_singleline(&mut self.sft_output_dir);
+        ui.checkbox(&mut self.sft_contains_private, "The input includes private/personal data");
+        if self.sft_contains_private {
+            ui.checkbox(&mut self.sft_private_authorized, "I have explicit authorization to use this private data for training");
+        } else { self.sft_private_authorized = false; }
+        let can_prepare_sft = self.sft_prepare_job.is_none()
+            && !self.sft_input_jsonl.trim().is_empty()
+            && !self.sft_dataset_name.trim().is_empty()
+            && !self.sft_language.trim().is_empty()
+            && !self.sft_output_dir.trim().is_empty()
+            && (!self.sft_contains_private || self.sft_private_authorized);
+        if ui.add_enabled(can_prepare_sft, egui::Button::new("Prepare instruction splits")).clicked() {
+            let request = InstructionDatasetRequest {
+                input_jsonl: self.sft_input_jsonl.trim().into(),
+                output_dir: self.sft_output_dir.trim().into(),
+                dataset_name: self.sft_dataset_name.clone(),
+                language: self.sft_language.clone(),
+                private_data_authorized: self.sft_private_authorized,
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("dragon-sft-dataset-prepare".into()).spawn(move || {
+                let message = match prepare_instruction_dataset(&request) {
+                    Ok(summary) => format!("Prepared {} examples (train {}, validation {}, test {}). Manifest: {}",
+                        summary.records_total, summary.records_train, summary.records_validation,
+                        summary.records_test, summary.manifest_path.display()),
+                    Err(error) => format!("Instruction dataset preparation failed: {error}"),
+                };
+                let _ = sender.send(message);
+            });
+            match spawned {
+                Ok(_) => {
+                    self.sft_prepare_job = Some(receiver);
+                    self.sft_prepare_status = Some("Preparing instruction splits in the background…".into());
+                }
+                Err(error) => self.sft_prepare_status = Some(format!("Could not start instruction dataset preparation: {error}")),
+            }
+        }
+        if let Some(status) = &self.sft_prepare_status { ui.label(status); }
+        ui.label("The resulting directory is selected as the SFT dataset after preparation completes.");
         ui.label("Source pretraining run directory (an evaluated run under data/models/runs):");
         ui.text_edit_singleline(&mut self.sft_source_run);
         ui.label("Prepared instruction dataset directory:");
@@ -837,9 +911,10 @@ impl eframe::App for DragonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_training();
         self.poll_sft();
+        self.poll_sft_dataset();
         self.poll_dataset_job();
         if self.dataset_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
-        if self.training_job.is_some() || self.sft_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
+        if self.training_job.is_some() || self.sft_job.is_some() || self.sft_prepare_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
         // egui only redraws on input; without this, peer counts, discovery status
