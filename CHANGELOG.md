@@ -1,4 +1,8 @@
 ## Unreleased
+- Fix: the Assistant now tells the user whether no model is installed or an installed model failed to load (with the reason), instead of saying model loading is "planned for a later release".
+- Fix: the Training page no longer stays stuck in "running" if the training worker exits without a final event; a stopped run with zero steps no longer claims a checkpoint path.
+- Fix: failing to start the training or update-check worker thread is reported in the UI instead of panicking at startup/click.
+- Harden model promotion: staged files are flushed to disk and the staged copy is verified before it replaces the active model.
 - Add native Assistant inference through Dragon's own autoregressive Transformer: verified tokenizer, dataset-manifest, and checkpoint loading; greedy next-token generation; bounded prompt/context handling; cooperative cancellation; and a 128-token generation cap.
 - Add a final-position-only logits path so generation avoids allocating the full sequence-by-vocabulary logits matrix on every token; verify it matches the last row of the reference forward pass.
 - Load only explicitly staged artifacts from data/models/active. Reject incomplete, corrupt, mismatched, or oversized artifacts; never substitute random weights or remote inference. If no model is installed, preserve the usable conversation UI and report that no model is configured.
