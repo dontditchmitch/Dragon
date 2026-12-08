@@ -1,3 +1,4 @@
+mod agents;
 mod app;
 mod assistant;
 mod backup;
@@ -10,6 +11,7 @@ mod hardware;
 mod intelligence;
 mod memory;
 mod network;
+mod personality;
 mod peer_frame;
 mod peer_security;
 mod updater;
@@ -57,7 +59,16 @@ fn main() -> anyhow::Result<()> {
                 std::sync::Arc::new(assistant::NoModel::load_failed(&message))
             }
         };
-    let assistant=assistant::Assistant::new(&database,identity.instance_id,model).context("start assistant worker")?;
+    if let Err(error)=agents::refresh_via_submanager(&database,None){
+        let message=format!("{error:#}");
+        let _=database.record_diagnostic("warning","personality","Personality refresh failed",Some(&message));
+        tracing::warn!(error=%message,"personality refresh failed");
+    }
+    let mut assistant=assistant::Assistant::new(&database,identity.instance_id,model).context("start assistant worker")?;
+    match database.list_personality_traits() {
+        Ok(rows)=>assistant.set_style_note(personality::style_note(&rows)),
+        Err(error)=>tracing::warn!(error=%error,"could not load personality style note"),
+    }
     assistant.configure_generation(assistant::GenerationOptions {
         temperature: settings.generation_temperature,
         top_p: settings.generation_top_p,
