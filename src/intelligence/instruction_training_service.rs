@@ -87,7 +87,7 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   let stopped_control=Arc::new(AtomicU8::new(STOP));let(tx,rx)=mpsc::channel();execute(config,stopped_control,tx).unwrap();
   let stopped_run=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::Stopped{run_dir,steps}=>{assert_eq!(steps,0);Some(run_dir)},_=>None}).expect("stop event with saved checkpoint");
   assert_eq!(manifest(&stopped_run).unwrap().status,"interrupted");
-  let resume=InstructionTrainingJobConfig{dataset_dir:PathBuf::new(),source_run_dir:source.clone(),runs_dir,max_steps:1,seed:73,resume_run:Some(stopped_run)};
+  let resume=InstructionTrainingJobConfig{dataset_dir:PathBuf::new(),source_run_dir:source.clone(),runs_dir:runs.clone(),max_steps:1,seed:73,resume_run:Some(stopped_run)};
   let control=Arc::new(AtomicU8::new(RUN));let(tx,rx)=mpsc::channel();execute(resume,control,tx).unwrap();
   let candidate=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::CandidateReady{run_dir,steps,validation_loss,test_loss}=>{assert_eq!(steps,1);assert!(validation_loss.is_finite()&&test_loss.is_finite());Some(run_dir)},_=>None}).expect("resumed SFT candidate must be evaluated");
   assert_eq!(manifest(&candidate).unwrap().status,"evaluated");
