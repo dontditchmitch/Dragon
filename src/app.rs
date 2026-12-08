@@ -3,11 +3,13 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
+    intelligence::{prepare_dataset, DatasetPrepareRequest, TrainingMetrics},
+    intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
 };
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Overview, Assistant, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
+enum Page { Overview, Assistant, Training, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
 
 pub struct DragonApp {
     identity: Identity,
@@ -21,6 +23,26 @@ pub struct DragonApp {
     update_status: UpdateStatus,
     status: String,
     page: Page,
+    dataset_name: String,
+    dataset_description: String,
+    dataset_license: String,
+    dataset_language: String,
+    dataset_collected_on: String,
+    dataset_source_paths: String,
+    dataset_output_dir: String,
+    dataset_contains_private: bool,
+    dataset_private_authorized: bool,
+    dataset_status: Option<String>,
+    training_job: Option<TrainingJob>,
+    training_status: String,
+    training_progress: Option<TrainingMetrics>,
+    training_steps: String,
+    training_paused: bool,
+    training_candidate: Option<std::path::PathBuf>,
+    training_validation_loss: Option<f32>,
+    training_test_loss: Option<f32>,
+    resumable_runs: Vec<TrainingRunInfo>,
+    resume_runs_status: String,
 }
 
 impl DragonApp {
@@ -29,7 +51,45 @@ impl DragonApp {
         update_service: UpdateService) -> Self {
         Self { identity, hardware, node, database, settings,
             peer_security, assistant, update_service, update_status: UpdateStatus::Disabled,
-            status: "Core initialized".into(), page: Page::Overview }
+            status: "Core initialized".into(), page: Page::Overview,
+            dataset_name: "Dragon local corpus".into(),
+            dataset_description: String::new(),
+            dataset_license: String::new(),
+            dataset_language: "en".into(),
+            dataset_collected_on: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            dataset_source_paths: String::new(),
+            dataset_output_dir: String::new(),
+            dataset_contains_private: false,
+            dataset_private_authorized: false,
+            dataset_status: None,
+            training_job: None,
+            training_status: "No training run started".into(),
+            training_progress: None,
+            training_steps: "500".into(),
+            training_paused: false,
+            training_candidate: None,
+            training_validation_loss: None,
+            training_test_loss: None,
+            resumable_runs: Vec::new(),
+            resume_runs_status: "Saved runs have not been scanned yet.".into(),
+        }
+    }
+
+    fn models_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Dragon Native Models");
+        ui.label(format!("Assistant backend: {}", self.assistant.model_name()));
+        ui.add_space(8.0);
+        ui.heading("Active model artifacts");
+        ui.monospace("data/models/active/");
+        ui.label("Dragon loads a model only when all three files are present and their fingerprints match:");
+        ui.label("• tokenizer.json — Dragon byte-BPE tokenizer");
+        ui.label("• dataset-manifest.json — exact training dataset manifest");
+        ui.label("• model.ckpt — integrity-checked native checkpoint");
+        ui.add_space(8.0);
+        ui.label("The checkpoint must have been trained with the matching tokenizer and dataset manifest. A missing or invalid artifact is never replaced with random weights or a remote model.");
+        ui.label("For low-memory systems, active inference checkpoints are limited to approximately 400 MiB on disk. Generation currently uses deterministic greedy decoding and is capped at 128 tokens.");
+        ui.add_space(8.0);
+        ui.label("If no trained model is installed, the Assistant remains available as a conversation/history interface and reports that no model is configured.");
     }
 
     fn updates_page(&mut self, ui: &mut egui::Ui) {
@@ -125,11 +185,10 @@ impl DragonApp {
     }
 
     fn assistant_page(&mut self, ui: &mut egui::Ui) {
-        self.assistant.poll(&self.database);
+        // Replies are collected every frame in `update`, so they are saved and
+        // shown even if the user opened another page while Dragon was answering.
         let busy = self.assistant.is_busy();
-        if busy {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-        }
+        let stopping = self.assistant.is_cancelling();
 
         ui.heading("Assistant");
         ui.label(format!("Model: {}", self.assistant.model_name()));
@@ -151,7 +210,7 @@ impl DragonApp {
                     });
                 }
                 if busy {
-                    ui.label("Dragon is thinking…");
+                    ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });
                 }
             });
 
@@ -161,6 +220,7 @@ impl DragonApp {
         ui.separator();
 
         let mut send_requested = false;
+        let mut stop_requested = false;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 90.0).max(120.0);
             ui.add(
@@ -169,11 +229,22 @@ impl DragonApp {
                     .desired_width(width)
                     .hint_text("Message Dragon…"),
             );
-            let can_send = !busy && !self.assistant.input.trim().is_empty();
-            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
-                send_requested = true;
+            if busy {
+                let label = if stopping { "Stopping…" } else { "Stop" };
+                if ui.add_enabled(!stopping, egui::Button::new(label)).clicked() {
+                    stop_requested = true;
+                }
+            } else {
+                let can_send = !self.assistant.input.trim().is_empty();
+                if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
+                    send_requested = true;
+                }
             }
         });
+
+        if stop_requested {
+            self.assistant.cancel();
+        }
 
         if send_requested {
             let text = std::mem::take(&mut self.assistant.input);
@@ -184,6 +255,359 @@ impl DragonApp {
                 self.assistant.notice = Some(format!("{error:#}"));
             }
         }
+    }
+
+    /// Dataset intake is active; model training and Assistant promotion remain
+    /// deliberately disabled until token streaming and evaluation are integrated.
+    fn poll_training(&mut self) {
+        let mut received = Vec::new();
+        let mut worker_gone = false;
+        if let Some(job) = &self.training_job {
+            loop {
+                match job.try_recv() {
+                    Ok(event) => received.push(event),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        worker_gone = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for event in received {
+            match event {
+                TrainingEvent::Preparing(message) => self.training_status = message,
+                TrainingEvent::Progress(metrics) => {
+                    self.training_status = format!("Training step {}", metrics.optimizer_step);
+                    self.training_progress = Some(metrics);
+                }
+                TrainingEvent::Paused => self.training_status = "Training paused".into(),
+                TrainingEvent::Resumed => self.training_status = "Training resumed".into(),
+                TrainingEvent::CandidateReady { run_dir, steps, validation_loss, test_loss, tokens_per_second } => {
+                    self.training_status = if tokens_per_second > 0.0 {
+                        format!("Candidate evaluated successfully: {steps} total steps, {tokens_per_second:.1} tokens/sec in the latest run segment")
+                    } else {
+                        format!("Candidate evaluated successfully: {steps} total steps; no additional training was needed before evaluation")
+                    };
+                    self.training_candidate = Some(run_dir);
+                    self.training_validation_loss = Some(validation_loss);
+                    self.training_test_loss = Some(test_loss);
+                    self.training_job = None;
+                    self.training_paused = false;
+                }
+                TrainingEvent::Stopped { checkpoint, steps } => {
+                    let saved = checkpoint.filter(|_| steps > 0);
+                    self.training_status = format!(
+                        "Training stopped after {steps} steps. Checkpoint: {}. This run is not eligible for promotion.",
+                        saved.map(|path| path.display().to_string()).unwrap_or_else(|| "not saved".into())
+                    );
+                    self.training_job = None;
+                    self.training_paused = false;
+                }
+                TrainingEvent::Failed(error) => {
+                    self.training_status = format!("Training failed: {error}");
+                    self.training_job = None;
+                    self.training_paused = false;
+                }
+            }
+        }
+        if worker_gone && self.training_job.is_some() {
+            self.training_status = "Training failed: the worker exited unexpectedly. See the logs for details.".into();
+            self.training_job = None;
+            self.training_paused = false;
+        }
+    }
+
+    fn training_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Dragon Model Training");
+        ui.label("Prepare a local, provenance-tracked text corpus. Source data stays on this device.");
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.heading("Training status");
+            ui.label(&self.training_status);
+            ui.label("Dragon trains its own small CPU Transformer from the prepared dataset. No pretrained weights or remote training service are used.");
+            if let Some(metrics) = &self.training_progress {
+                ui.add_space(4.0);
+                egui::Grid::new("training_metrics").num_columns(2).striped(true).show(ui, |ui| {
+                    ui.label("Step"); ui.label(metrics.optimizer_step.to_string()); ui.end_row();
+                    ui.label("Training loss"); ui.label(format!("{:.5}", metrics.training_loss)); ui.end_row();
+                    ui.label("Gradient norm"); ui.label(format!("{:.4}", metrics.gradient_norm)); ui.end_row();
+                    ui.label("Learning rate"); ui.label(format!("{:.6}", metrics.learning_rate)); ui.end_row();
+                    ui.label("Tokens processed"); ui.label(metrics.tokens_processed.to_string()); ui.end_row();
+                    ui.label("Throughput"); ui.label(format!("{:.1} tokens/sec", metrics.tokens_per_second)); ui.end_row();
+                    ui.label("Elapsed"); ui.label(format!("{:.1}s", metrics.elapsed_seconds)); ui.end_row();
+                });
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.heading("1. Import and prepare local text");
+        ui.label("Enter one or more UTF-8 text file paths. Separate multiple paths with a semicolon.");
+        ui.label("Each source file is limited to 256 MiB and each record to 1 MiB.");
+        ui.horizontal(|ui| {
+            ui.label("Dataset name");
+            ui.text_edit_singleline(&mut self.dataset_name);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Source description");
+            ui.text_edit_singleline(&mut self.dataset_description);
+        });
+        ui.horizontal(|ui| {
+            ui.label("License / terms");
+            ui.text_edit_singleline(&mut self.dataset_license);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Language");
+            ui.text_edit_singleline(&mut self.dataset_language);
+            ui.label("Collected on (YYYY-MM-DD)");
+            ui.text_edit_singleline(&mut self.dataset_collected_on);
+        });
+        ui.label("Source file paths");
+        ui.add(egui::TextEdit::multiline(&mut self.dataset_source_paths)
+            .desired_rows(3).desired_width(f32::INFINITY)
+            .hint_text(r#"C:\Datasets\corpus.txt; D:\Data\more-text.txt"#));
+        ui.label("Prepared dataset output directory");
+        ui.text_edit_singleline(&mut self.dataset_output_dir);
+        ui.checkbox(&mut self.dataset_contains_private, "This dataset contains private or personal data");
+        if self.dataset_contains_private {
+            ui.checkbox(&mut self.dataset_private_authorized,
+                "I have explicit authorization to use this private data for model training");
+        } else {
+            self.dataset_private_authorized = false;
+        }
+
+        let can_prepare = self.training_job.is_none()
+            && !self.dataset_name.trim().is_empty()
+            && !self.dataset_description.trim().is_empty()
+            && !self.dataset_license.trim().is_empty()
+            && !self.dataset_language.trim().is_empty()
+            && !self.dataset_source_paths.trim().is_empty()
+            && !self.dataset_output_dir.trim().is_empty()
+            && (!self.dataset_contains_private || self.dataset_private_authorized);
+        if ui.add_enabled(can_prepare, egui::Button::new("Prepare dataset and create manifest")).clicked() {
+            let source_files = self.dataset_source_paths.split(';')
+                .map(str::trim).filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from).collect::<Vec<_>>();
+            let request = DatasetPrepareRequest {
+                name: self.dataset_name.clone(),
+                source_description: self.dataset_description.clone(),
+                license: self.dataset_license.clone(),
+                language: self.dataset_language.clone(),
+                collected_on: self.dataset_collected_on.clone(),
+                contains_private_data: self.dataset_contains_private,
+                private_data_authorized: self.dataset_private_authorized,
+                source_files,
+                output_dir: self.dataset_output_dir.trim().into(),
+            };
+            self.dataset_status = Some(match prepare_dataset(&request) {
+                Ok(summary) => format!(
+                    "Prepared: {} records kept, {} duplicates removed. Train {}, validation {}, test {}. Manifest: {}",
+                    summary.records_kept, summary.duplicates_removed, summary.train_records,
+                    summary.validation_records, summary.test_records, summary.manifest_path.display()
+                ),
+                Err(error) => format!("Dataset preparation failed: {error}"),
+            });
+        }
+        if let Some(status) = &self.dataset_status {
+            ui.add_space(6.0);
+            ui.label(status);
+        }
+
+        ui.add_space(10.0);
+        ui.heading("2. Train and evaluate a native model");
+        ui.label("The first integrated training profile is intentionally small for CPU-only and low-memory devices: 512-token maximum vocabulary, 128-token context, 64 hidden dimensions, and 2 Transformer layers.");
+        ui.label("For safety, this initial trainer accepts up to 2 MiB of training text and 512 KiB each for validation and test text. It uses bounded disk-backed batches and saves resumable checkpoints every 10 steps.");
+        ui.horizontal(|ui| {
+            ui.label("Total training steps");
+            ui.add(egui::TextEdit::singleline(&mut self.training_steps).desired_width(100.0));
+        });
+        let steps = self.training_steps.trim().parse::<u64>().ok()
+            .filter(|value| (1..=100_000).contains(value));
+        let dataset_dir = std::path::PathBuf::from(self.dataset_output_dir.trim());
+        let dataset_ready = ["dataset-manifest.json", "train.txt", "validation.txt", "test.txt"]
+            .iter().all(|name| dataset_dir.join(name).is_file());
+        let mut start_training = false;
+        let mut pause_training = false;
+        let mut resume_training = false;
+        let mut stop_training = false;
+        let mut promote = false;
+        let mut refresh_runs = false;
+        let mut resume_target: Option<std::path::PathBuf> = None;
+        let mut restore_candidate_target: Option<(std::path::PathBuf, f32, f32)> = None;
+        ui.horizontal_wrapped(|ui| {
+            if self.training_job.is_none() {
+                start_training = ui.add_enabled(
+                    steps.is_some() && dataset_ready && !self.dataset_output_dir.trim().is_empty(),
+                    egui::Button::new("Start training")
+                ).clicked();
+            } else {
+                if self.training_paused {
+                    resume_training = ui.button("Resume").clicked();
+                } else {
+                    pause_training = ui.button("Pause").clicked();
+                }
+                stop_training = ui.button("Stop and save checkpoint").clicked();
+            }
+            if self.training_candidate.is_some() {
+                promote = ui.button("Promote candidate to Assistant").clicked();
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.heading("Saved runs and evaluated candidates");
+            ui.label("Runs are stored locally with their tokenizer, dataset manifest, token corpora, and integrity-checked model/optimizer checkpoint.");
+            if ui.add_enabled(self.training_job.is_none(), egui::Button::new("Scan saved runs")).clicked() { refresh_runs = true; }
+            ui.label(&self.resume_runs_status);
+            if self.resumable_runs.is_empty() {
+                ui.label("No verified saved runs found. Interrupted runs appear after their first checkpoint; evaluated candidates remain available until promoted.");
+            } else {
+                for run in self.resumable_runs.iter().take(8) {
+                    let name = run.run_dir.file_name().and_then(|v| v.to_str()).unwrap_or("saved run");
+                    if run.status == "evaluated" {
+                        if let (Some(validation), Some(test)) = (run.validation_loss, run.test_loss) {
+                            let label = format!("Restore candidate {name} — validation {validation:.4}, test {test:.4}");
+                            if self.training_job.is_some() {
+                                ui.label(label);
+                            } else if ui.button(label).clicked() {
+                                restore_candidate_target = Some((run.run_dir.clone(), validation, test));
+                            }
+                        } else {
+                            ui.label(format!("{name} — evaluated candidate is missing persisted metrics"));
+                        }
+                    } else {
+                        let label = format!("Resume {name} — step {}/{} ({})", run.completed_steps, run.max_steps, run.status);
+                        if self.training_job.is_some() {
+                            ui.label(label);
+                        } else if ui.button(label).clicked() {
+                            resume_target = Some(run.run_dir.clone());
+                        }
+                    }
+                }
+            }
+        });
+
+        if refresh_runs {
+            match AppPaths::discover() {
+                Ok(paths) => match find_resumable_runs(paths.data.join("models").join("runs")) {
+                    Ok(runs) => {
+                        self.resume_runs_status = format!("Found {} verified saved run(s) and candidate(s).", runs.len());
+                        self.resumable_runs = runs;
+                    }
+                    Err(error) => self.resume_runs_status = format!("Could not scan saved runs: {error}"),
+                },
+                Err(error) => self.resume_runs_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+
+        if let Some((run_dir, validation_loss, test_loss)) = restore_candidate_target {
+            self.training_candidate = Some(run_dir.clone());
+            self.training_validation_loss = Some(validation_loss);
+            self.training_test_loss = Some(test_loss);
+            self.training_status = format!("Restored evaluated candidate {}. Review its held-out losses and promote only if appropriate.", run_dir.display());
+        }
+
+        if let Some(run_dir) = resume_target {
+            match AppPaths::discover() {
+                Ok(paths) => {
+                    self.training_candidate = None;
+                    self.training_progress = None;
+                    self.training_validation_loss = None;
+                    self.training_test_loss = None;
+                    self.training_paused = false;
+                    self.training_status = format!("Restoring saved run {}…", run_dir.display());
+                    self.training_job = Some(TrainingJob::start(TrainingJobConfig {
+                        dataset_dir: std::path::PathBuf::new(),
+                        runs_dir: paths.data.join("models").join("runs"),
+                        max_steps: steps.unwrap_or(500),
+                        seed: 42,
+                        resume_run: Some(run_dir),
+                    }));
+                }
+                Err(error) => self.training_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+
+        if start_training {
+            match AppPaths::discover() {
+                Ok(paths) => {
+                    self.training_candidate = None;
+                    self.training_progress = None;
+                    self.training_validation_loss = None;
+                    self.training_test_loss = None;
+                    self.training_paused = false;
+                    self.training_status = "Starting training worker…".into();
+                    self.training_job = Some(TrainingJob::start(TrainingJobConfig {
+                        dataset_dir,
+                        runs_dir: paths.data.join("models").join("runs"),
+                        max_steps: steps.unwrap(),
+                        seed: 42,
+                        resume_run: None,
+                    }));
+                }
+                Err(error) => self.training_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+        if pause_training {
+            if let Some(job) = &self.training_job { job.pause(); }
+            self.training_paused = true;
+            self.training_status = "Pause requested; the worker will pause between training steps.".into();
+        }
+        if resume_training {
+            if let Some(job) = &self.training_job { job.resume(); }
+            self.training_paused = false;
+            self.training_status = "Resume requested.".into();
+        }
+        if stop_training {
+            if let Some(job) = &self.training_job { job.stop(); }
+            self.training_status = "Stop requested; saving the latest safe checkpoint…".into();
+        }
+        if promote {
+            if let Some(candidate) = self.training_candidate.clone() {
+                match AppPaths::discover() {
+                    Ok(paths) => {
+                        let active = paths.data.join("models").join("active");
+                        match promote_candidate(&candidate, &active) {
+                            Ok(backup) => {
+                                self.training_status = format!(
+                                    "Candidate promoted. Restart Dragon to load it. Previous active model backup: {}",
+                                    backup.map(|path| path.display().to_string()).unwrap_or_else(|| "none (first model)".into())
+                                );
+                                self.training_candidate = None;
+                            }
+                            Err(error) => self.training_status = format!("Promotion failed: {error}"),
+                        }
+                    }
+                    Err(error) => self.training_status = format!("Could not resolve active model path: {error}"),
+                }
+            }
+        }
+
+        if self.training_candidate.is_some() {
+            ui.add_space(6.0);
+            ui.group(|ui| {
+                ui.heading("Evaluated candidate");
+                if let Some(loss) = self.training_validation_loss {
+                    ui.label(format!("Validation loss: {loss:.5}"));
+                }
+                if let Some(loss) = self.training_test_loss {
+                    ui.label(format!("Held-out test loss: {loss:.5}"));
+                }
+                ui.label("Promotion is explicit. Dragon preserves the previous active model as a rollback directory. Restart Dragon after promotion to load the new model.");
+            });
+        }
+
+        ui.add_space(10.0);
+        ui.heading("Privacy and data safety");
+        ui.label("• Dragon never reads conversation history for training.");
+        ui.label("• Private datasets require an explicit authorization acknowledgement.");
+        ui.label("• Raw datasets and prepared splits remain at the paths you choose; they are not uploaded.");
+        ui.label("• Dataset provenance, source hashes, split hashes, and record counts are stored in dataset-manifest.json.");
+        ui.label("• Tokenizer, token corpora, and checkpoints are stored under Dragon's local data directory, not in Git.");
+        ui.label("• Checkpoints are saved every 10 optimizer steps and after a stop request; the previous checkpoint is retained as a backup.");
+        ui.label("• Restart Dragon, scan saved runs, and select Resume to restore model weights, AdamW moments, progress cursor, tokenizer, and exact token corpora.");
+        ui.label("• Partial runs remain ineligible for promotion until resumed through the configured step limit and evaluated.");
     }
 
     fn placeholder(ui: &mut egui::Ui, title: &str, description: &str) {
@@ -229,11 +653,19 @@ impl DragonApp {
 
 impl eframe::App for DragonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_training();
+        if self.training_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
         // egui only redraws on input; without this, peer counts, discovery status
         // and peer expiry would stay frozen until the mouse moves.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        // Collect finished assistant replies on every page, not just the Assistant
+        // page, so a reply is never left unsaved because the user looked elsewhere.
+        self.assistant.poll(&self.database);
+        if self.assistant.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("🐉 Dragon");
@@ -250,6 +682,7 @@ impl eframe::App for DragonApp {
             ui.separator();
             ui.selectable_value(&mut self.page, Page::Overview, "Overview");
             ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");
+            ui.selectable_value(&mut self.page, Page::Training, "Model Training");
             ui.selectable_value(&mut self.page, Page::Agents, "Agents");
             ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
             ui.selectable_value(&mut self.page, Page::Memory, "Memory");
@@ -271,6 +704,7 @@ impl eframe::App for DragonApp {
                 match self.page {
                     Page::Overview => self.overview(ui),
                     Page::Assistant => {},
+                    Page::Training => self.training_page(ui),
                     Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
                     Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),
                     Page::Memory => Self::placeholder(ui, "Memory", "Shared and device-local memory browsing and management will appear here."),
@@ -305,7 +739,7 @@ impl eframe::App for DragonApp {
                         ui.label("No automatic Main Body promotion is performed. This node remains standalone until the consensus layer is implemented.");
                     },
                     Page::Files => Self::placeholder(ui, "Files & Server", "The local file server, shared folders, and access controls will appear here."),
-                    Page::Models => Self::placeholder(ui, "Models", "Local GGUF model discovery, configuration, and memory budgeting will appear here."),
+                    Page::Models => self.models_page(ui),
                     Page::Health => {
                         ui.heading("System Health & Recovery");
                         ui.label(format!("Diagnostic events recorded: {}", self.database.diagnostic_count().unwrap_or(0)));

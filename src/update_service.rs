@@ -32,8 +32,9 @@ impl UpdateService {
     pub fn start(settings: Settings) -> Self {
         let (command_tx, command_rx) = mpsc::channel();
         let (status_tx, status_rx) = mpsc::channel();
+        let failure_tx = status_tx.clone();
 
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("dragon-update-check".into())
             .spawn(move || {
                 let automatic = settings.auto_update_enabled;
@@ -64,8 +65,13 @@ impl UpdateService {
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
-            })
-            .expect("failed to start Dragon update-check worker");
+            });
+        if let Err(error) = spawned {
+            tracing::error!(error=%error,"could not start update-check worker");
+            let _ = failure_tx.send(UpdateStatus::Failed(format!(
+                "Update checks are unavailable: could not start the background worker ({error})"
+            )));
+        }
 
         Self {
             commands: command_tx,

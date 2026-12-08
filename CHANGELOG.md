@@ -1,4 +1,26 @@
 ## Unreleased
+- Fix: the Assistant now tells the user whether no model is installed or an installed model failed to load (with the reason), instead of saying model loading is "planned for a later release".
+- Fix: the Training page no longer stays stuck in "running" if the training worker exits without a final event; a stopped run with zero steps no longer claims a checkpoint path.
+- Fix: failing to start the training or update-check worker thread is reported in the UI instead of panicking at startup/click.
+- Harden model promotion: staged files are flushed to disk and the staged copy is verified before it replaces the active model.
+- Add native Assistant inference through Dragon's own autoregressive Transformer: verified tokenizer, dataset-manifest, and checkpoint loading; greedy next-token generation; bounded prompt/context handling; cooperative cancellation; and a 128-token generation cap.
+- Add a final-position-only logits path so generation avoids allocating the full sequence-by-vocabulary logits matrix on every token; verify it matches the last row of the reference forward pass.
+- Load only explicitly staged artifacts from data/models/active. Reject incomplete, corrupt, mismatched, or oversized artifacts; never substitute random weights or remote inference. If no model is installed, preserve the usable conversation UI and report that no model is configured.
+- Add a Native Models page describing the active artifact contract and low-memory checkpoint limit, plus tests for native checkpoint loading, generation bounds, incomplete artifacts, and lossy UTF-8 decoding.
+- Fix: assistant replies are collected every frame, so navigating away from the Assistant page cannot leave a finished reply unsaved.
+- Add a Stop button and cooperative request cancellation. Cancelled queued requests are skipped; cancelled output is discarded; the user question remains in history.
+- Fix: blank model replies are reported rather than saved as empty messages.
+- Bound the in-memory conversation view to the 200-message reload window while retaining full history in SQLite.
+- Add tests for real queued cancellation, rejected-send rollback, in-flight cancellation, blank replies, history bounds, and conversation storage.
+
+- Add disk-backed token-corpus training batches and explicit-approval conversation dataset preparation with source-level split isolation. Training reads bounded token batches from disk, but conversation preparation still materializes approved examples and encoded split tokens in memory; use modest datasets on low-memory devices. The engine milestone does not yet wire training controls, disk-backed validation, checkpoint promotion, or native Assistant inference into the desktop UI.
+- Connect the local dataset-preparation module to the desktop Training page. Users can enter local UTF-8 source paths, provenance/license/language/date metadata, choose an output directory, and explicitly authorize private data before preparation.
+- Export the dataset-preparation API and update the dataset guide and README with the active GUI workflow and its memory/training limitations.
+
+- Connect the Training page to a background native training worker: learn a byte-BPE tokenizer from the selected train split, write a disk-backed token corpus, train a small CPU Transformer, and save resumable checkpoints.
+- Add live training metrics and in-run pause/resume/stop controls. Stop requests are honored between optimizer steps and preserve the latest checkpoint.
+- Evaluate held-out validation and test splits before presenting a candidate. Explicit promotion verifies tokenizer/manifest/checkpoint compatibility and atomically swaps the active artifact directory while preserving the previous model as a rollback directory.
+- Add a low-memory starter profile with strict source-split byte limits, bounded sequence batches, and no automatic promotion. Restart Dragon after promotion to load the newly active model.
 
 ## [0.2.9] - 2026-12-07
 - Add non-blocking background update discovery with six-hour polling when enabled, manual checks, channel/platform/minimum-version validation, and an in-app update status.

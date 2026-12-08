@@ -180,6 +180,20 @@ impl Tokenizer {
         String::from_utf8(bytes).map_err(|_| TokenizerError::InvalidUtf8)
     }
 
+    /// Decode generated token bytes without failing on an incomplete UTF-8 tail.
+    /// This is intended for streaming/generation output; artifact validation
+    /// and ordinary round-trip decoding should continue to use decode().
+    pub fn decode_lossy(&self, tokens: &[u32]) -> Result<String, TokenizerError> {
+        self.validate()?;
+        let mut bytes = Vec::new();
+        for token in tokens {
+            let piece = self.vocabulary.get(*token as usize)
+                .ok_or(TokenizerError::InvalidTokenId(*token))?;
+            bytes.extend_from_slice(piece);
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     pub fn vocabulary_size(&self) -> usize {
         self.vocabulary.len()
     }
@@ -241,6 +255,13 @@ mod tests {
         let first = Tokenizer::train(["abcabc", "abc"], 270, 2).unwrap();
         let second = Tokenizer::train(["abcabc", "abc"], 270, 2).unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn lossy_decoder_handles_incomplete_generated_utf8() {
+        let tokenizer = Tokenizer::train(["Dragon"], 256, 2).unwrap();
+        assert_eq!(tokenizer.decode_lossy(&[0xF0, 0x9F]).unwrap(), "�");
+        assert!(tokenizer.decode(&[0xF0, 0x9F]).is_err());
     }
 
     #[test]
