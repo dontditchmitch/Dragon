@@ -1,4 +1,5 @@
 ## Unreleased
+- Fix: dataset preparation now runs on a background worker instead of the UI thread, so large source files no longer freeze the window. Preparation and training cannot run at the same time, since preparation replaces the split files and manifest.
 - Fix: the Assistant now tells the user whether no model is installed or an installed model failed to load (with the reason), instead of saying model loading is "planned for a later release".
 - Fix: the Training page no longer stays stuck in "running" if the training worker exits without a final event; a stopped run with zero steps no longer claims a checkpoint path.
 - Fix: failing to start the training or update-check worker thread is reported in the UI instead of panicking at startup/click.
