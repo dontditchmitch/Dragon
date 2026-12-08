@@ -116,14 +116,19 @@ impl TrainingJob {
         let (sender, receiver) = mpsc::channel();
         let control = Arc::new(AtomicU8::new(CONTROL_RUNNING));
         let worker_control = Arc::clone(&control);
-        thread::Builder::new()
+        let worker_sender = sender.clone();
+        let spawned = thread::Builder::new()
             .name("dragon-model-training".into())
             .spawn(move || {
-                if let Err(error) = run_job(config, worker_control, sender.clone()) {
-                    let _ = sender.send(TrainingEvent::Failed(error));
+                if let Err(error) = run_job(config, worker_control, worker_sender.clone()) {
+                    let _ = worker_sender.send(TrainingEvent::Failed(error));
                 }
-            })
-            .expect("failed to spawn Dragon training worker");
+            });
+        if let Err(error) = spawned {
+            let _ = sender.send(TrainingEvent::Failed(format!(
+                "could not start the training worker thread: {error}"
+            )));
+        }
         Self { receiver, control }
     }
 
@@ -626,9 +631,11 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));
     fs::create_dir(&staging).map_err(|e| e.to_string())?;
     for file in ["tokenizer.json", "dataset-manifest.json"] {
-        if let Err(error) = fs::copy(run_dir.join(file), staging.join(file)) {
+        let copied = fs::copy(run_dir.join(file), staging.join(file))
+            .and_then(|_| fs::File::open(staging.join(file)).and_then(|file| file.sync_all()));
+        if let Err(error) = copied {
             let _ = fs::remove_dir_all(&staging);
-            return Err(error.to_string());
+            return Err(format!("could not stage {file}: {error}"));
         }
     }
     if let Err(error) = super::save_checkpoint(
