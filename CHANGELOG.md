@@ -1,4 +1,5 @@
 ## Unreleased
+- Add configurable native decoding controls: temperature, nucleus (top-p) sampling, recent-output repetition penalty, and a reproducible sampling seed. Settings apply to the next reply and remain backward-compatible with older configuration files.
 - Improve native inference context packing using the model's actual token window: preserve Dragon's core instruction and system messages, discard oldest conversational turns first, and retain the newest turn when truncation is unavoidable.
 - Add a conservative recent-output repetition penalty to reduce short autoregressive loops without penalizing words in the user's prompt.
 - Add incremental native Assistant response streaming: the inference worker publishes UTF-8-safe decoded snapshots while Dragon generates, the conversation UI displays partial output live, and completed replies are still persisted once at the end. Existing non-streaming model backends remain compatible through a default adapter.
