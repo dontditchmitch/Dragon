@@ -826,9 +826,11 @@ mod tests {
             &model,
             &optimizer,
             TrainingProgress {
-                optimizer_step: 1,
-                tokens_processed: 64,
-                next_batch_index: 1,
+                // This fixture checkpoints a freshly initialized optimizer; its
+                // persisted progress must therefore remain at step zero.
+                optimizer_step: 0,
+                tokens_processed: 0,
+                next_batch_index: 0,
                 seed: 7,
                 run_config_json: expected_training_run_identity().unwrap(),
             },
