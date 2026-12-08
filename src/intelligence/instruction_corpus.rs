@@ -4,7 +4,7 @@
 //! tokenized. Each example is shifted for causal next-token prediction and
 //! carries a loss mask that excludes the instruction/prompt tokens. This
 //! module deliberately does not start training or activate model weights.
-use super::{instruction_dataset::InstructionExample, tokenizer::{Tokenizer, TokenizerError}};
+use super::{instruction_dataset::{InstructionDatasetManifest, InstructionExample}, tokenizer::{Tokenizer, TokenizerError}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -62,16 +62,26 @@ impl From<TokenizerError> for InstructionCorpusError {
     fn from(error: TokenizerError) -> Self { Self::Tokenizer(error.to_string()) }
 }
 
-/// Read and encode one already-prepared split. The expected hash must come
-/// from the matching instruction-manifest.json, not from an untrusted caller
-/// guess. Oversized records are rejected instead of silently truncated.
+/// Read and encode one already-prepared split. The manifest binds the split
+/// hash and private-data authorization decision to the prepared dataset. The
+/// caller must pass the parsed manifest created alongside the split files.
 pub fn load_supervised_split(
     path: impl AsRef<Path>,
     expected_sha256: &str,
     tokenizer: &Tokenizer,
     max_sequence_tokens: usize,
-    private_data_authorized: bool,
+    manifest: &InstructionDatasetManifest,
 ) -> Result<SupervisedCorpus, InstructionCorpusError> {
+    if manifest.format_version != 1 {
+        return Err(InstructionCorpusError::InvalidRecord {
+            line: 0, reason: format!("unsupported instruction manifest version {}", manifest.format_version)
+        });
+    }
+    if ![&manifest.train_sha256, &manifest.validation_sha256, &manifest.test_sha256]
+        .iter().any(|hash| constant_time_hex_eq(hash, expected_sha256))
+    {
+        return Err(InstructionCorpusError::IntegrityMismatch);
+    }
     if max_sequence_tokens < 2 {
         return Err(InstructionCorpusError::InvalidRecord {
             line: 0, reason: "maximum sequence length must be at least two tokens".into()
@@ -116,7 +126,7 @@ pub fn load_supervised_split(
                 line: index + 1, reason: "instruction, response, source_id, source, and license are required".into()
             });
         }
-        if example.contains_private_data && !private_data_authorized {
+        if example.contains_private_data && !manifest.private_data_authorized {
             return Err(InstructionCorpusError::InvalidRecord {
                 line: index + 1,
                 reason: "record contains private data but explicit authorization was not provided".into(),
@@ -187,6 +197,26 @@ mod tests {
         path
     }
 
+    fn fixture_manifest(hash: &str, private_data_authorized: bool) -> InstructionDatasetManifest {
+        InstructionDatasetManifest {
+            format_version: 1,
+            dataset_name: "test".into(),
+            language: "en".into(),
+            created_unix_seconds: 1,
+            input_sha256: hash.into(),
+            train_sha256: hash.into(),
+            validation_sha256: hash.into(),
+            test_sha256: hash.into(),
+            records_total: 1,
+            records_train: 1,
+            records_validation: 0,
+            records_test: 0,
+            distinct_sources: 1,
+            private_data_authorized,
+            split_policy: "test fixture".into(),
+        }
+    }
+
     fn example(instruction: &str, response: &str) -> String {
         serde_json::to_string(&InstructionExample {
             instruction: instruction.into(), response: response.into(),
@@ -201,7 +231,7 @@ mod tests {
         let path = temp_file(&bytes);
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
         let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
-        let corpus = load_supervised_split(&path, &hash, &tokenizer, 512, false).unwrap();
+        let corpus = load_supervised_split(&path, &hash, &tokenizer, 512, &fixture_manifest(&hash, false)).unwrap();
         let sequence = &corpus.sequences[0];
         let first_supervised = sequence.loss_mask.iter().position(|v| *v).unwrap();
         assert!(sequence.loss_mask[..first_supervised].iter().all(|v| !v));
@@ -239,7 +269,7 @@ mod tests {
             load_supervised_split(&path, &hash, &tokenizer, 512, false),
             Err(InstructionCorpusError::InvalidRecord { .. })
         ));
-        assert!(load_supervised_split(&path, &hash, &tokenizer, 512, true).is_ok());
+        assert!(load_supervised_split(&path, &hash, &tokenizer, 512, &fixture_manifest(&hash, true)).is_ok());
         fs::remove_file(path).unwrap();
     }
 
@@ -250,7 +280,7 @@ mod tests {
         let tokenizer = Tokenizer::train([bytes.as_str()], 256, 2).unwrap();
         let hash = hex::encode(Sha256::digest(bytes.as_bytes()));
         assert!(matches!(
-            load_supervised_split(&path, &hash, &tokenizer, 8, false),
+            load_supervised_split(&path, &hash, &tokenizer, 8, &fixture_manifest(&hash, false)),
             Err(InstructionCorpusError::SequenceTooLong { .. })
         ));
         fs::remove_file(path).unwrap();
