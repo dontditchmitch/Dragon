@@ -58,6 +58,12 @@ fn main() -> anyhow::Result<()> {
             }
         };
     let assistant=assistant::Assistant::new(&database,identity.instance_id,model).context("start assistant worker")?;
+    assistant.configure_generation(assistant::GenerationOptions {
+        temperature: settings.generation_temperature,
+        top_p: settings.generation_top_p,
+        repetition_penalty: settings.generation_repetition_penalty,
+        seed: settings.generation_seed,
+    })?;
     let update_service=update_service::UpdateService::start(settings.clone());
     let app=app::DragonApp::new(identity,hardware,node,database,settings,peer_security,assistant,update_service);
     eframe::run_native("Dragon",eframe::NativeOptions::default(),Box::new(move |_cc|{
