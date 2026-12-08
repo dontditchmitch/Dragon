@@ -316,10 +316,22 @@ impl DecoderModel {
         target_ids: &[u32],
         position_offset: usize,
     ) -> Result<(f32, DecoderModelGradients), ModelError> {
+        self.loss_and_backward_masked(token_ids, target_ids, &vec![true; target_ids.len()], position_offset)
+    }
+
+    /// Backpropagate response-only supervision. Prompt positions still provide
+    /// causal context, but only enabled target positions contribute to loss.
+    pub fn loss_and_backward_masked(
+        &self,
+        token_ids: &[u32],
+        target_ids: &[u32],
+        loss_mask: &[bool],
+        position_offset: usize,
+    ) -> Result<(f32, DecoderModelGradients), ModelError> {
         if token_ids.is_empty() {
             return Err(ModelError::EmptySequence);
         }
-        if token_ids.len() != target_ids.len() {
+        if token_ids.len() != target_ids.len() || target_ids.len() != loss_mask.len() {
             return Err(ModelError::Training(TrainingError::ShapeMismatch));
         }
         let end_position = position_offset
@@ -375,7 +387,7 @@ impl DecoderModel {
                 logits.set(row, token, dot);
             }
         }
-        let (loss, logits_gradient) = cross_entropy_with_gradients(&logits, target_ids)?;
+        let (loss, logits_gradient) = super::training::cross_entropy_with_masked_gradients(&logits, target_ids, loss_mask)?;
 
         // Backpropagate through the tied output projection. This produces an
         // output-side embedding gradient that will later be accumulated with
@@ -442,7 +454,19 @@ impl DecoderModel {
         position_offset: usize,
         optimizer: &mut AdamW,
     ) -> Result<TrainingStepResult, ModelError> {
-        let (loss, model_gradients) = self.loss_and_backward(token_ids, target_ids, position_offset)?;
+        self.train_step_masked(token_ids, target_ids, &vec![true; target_ids.len()], position_offset, optimizer)
+    }
+
+    /// Transactional optimizer update using only the enabled target positions.
+    pub fn train_step_masked(
+        &mut self,
+        token_ids: &[u32],
+        target_ids: &[u32],
+        loss_mask: &[bool],
+        position_offset: usize,
+        optimizer: &mut AdamW,
+    ) -> Result<TrainingStepResult, ModelError> {
+        let (loss, model_gradients) = self.loss_and_backward_masked(token_ids, target_ids, loss_mask, position_offset)?;
         let mut parameters = self.flatten_parameters();
         let mut gradients = self.flatten_gradients(&model_gradients);
         if parameters.len() != self.parameter_count as usize {
