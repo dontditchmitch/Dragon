@@ -122,6 +122,86 @@ impl DragonApp {
         ui.label("If no trained model is installed, the Assistant remains available as a conversation/history interface and reports that no model is configured.");
     }
 
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Application Settings");
+        ui.label("Configure where this installation checks for signed Dragon releases.");
+        ui.add_space(10.0);
+
+        ui.heading("GitHub live updates");
+        ui.checkbox(&mut self.settings.auto_update_enabled, "Check for updates automatically");
+        ui.label("When enabled, Dragon checks at startup and every six hours. Updates are never installed without your approval.");
+        ui.add_space(6.0);
+        ui.label("Signed manifest URL (HTTPS)");
+        ui.add(egui::TextEdit::singleline(&mut self.settings.update_manifest_url)
+            .desired_width(f32::INFINITY)
+            .hint_text("https://raw.githubusercontent.com/OWNER/REPO/dragon-updates/updates/stable/manifest-windows-x86_64.json"));
+        ui.label("Use the matching OS manifest under updates/stable, updates/beta, or updates/development on the dragon-updates branch.");
+        ui.add_space(6.0);
+        ui.label("Trusted Ed25519 public key (64 hexadecimal characters)");
+        ui.add(egui::TextEdit::singleline(&mut self.settings.update_public_key_hex)
+            .desired_width(f32::INFINITY)
+            .password(true)
+            .hint_text("Public key from UPDATE-PUBLIC-KEY.txt"));
+        ui.label("Only the public verification key belongs here. Never enter or distribute the private signing key.");
+        ui.add_space(6.0);
+        egui::ComboBox::from_label("Update channel")
+            .selected_text(&self.settings.update_channel)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.settings.update_channel, "stable".into(), "Stable");
+                ui.selectable_value(&mut self.settings.update_channel, "beta".into(), "Beta");
+                ui.selectable_value(&mut self.settings.update_channel, "development".into(), "Development");
+            });
+        ui.add_space(10.0);
+
+        let mut save = false;
+        ui.horizontal(|ui| {
+            if ui.button("Save update settings").clicked() { save = true; }
+            if ui.button("Check for updates now").clicked() {
+                self.update_service.request_check();
+                self.update_status = UpdateStatus::Checking;
+                self.page = Page::Updates;
+            }
+        });
+        if save {
+            let result = (|| -> anyhow::Result<()> {
+                anyhow::ensure!(
+                    ["stable", "beta", "development"].contains(&self.settings.update_channel.as_str()),
+                    "Choose a supported update channel."
+                );
+                if !self.settings.update_manifest_url.trim().is_empty() {
+                    anyhow::ensure!(self.settings.update_manifest_url.starts_with("https://"),
+                        "The update manifest URL must use HTTPS.");
+                }
+                if !self.settings.update_public_key_hex.trim().is_empty() {
+                    anyhow::ensure!(self.settings.update_public_key_hex.len() == 64
+                        && self.settings.update_public_key_hex.chars().all(|c| c.is_ascii_hexdigit()),
+                        "The Ed25519 public key must contain exactly 64 hexadecimal characters.");
+                }
+                let paths = AppPaths::discover()?;
+                paths.ensure()?;
+                self.settings.save(&paths.config.join("dragon.toml"))?;
+                self.update_service = UpdateService::start(self.settings.clone());
+                self.update_status = if self.settings.update_manifest_url.trim().is_empty()
+                    || self.settings.update_public_key_hex.trim().is_empty() {
+                    UpdateStatus::NotConfigured
+                } else {
+                    UpdateStatus::Disabled
+                };
+                Ok(())
+            })();
+            match result {
+                Ok(()) => self.status = "Update settings saved.".into(),
+                Err(error) => self.status = format!("Could not save update settings: {error:#}"),
+            }
+        }
+        ui.add_space(8.0);
+        ui.label(&self.status);
+        ui.add_space(10.0);
+        ui.heading("How to enable GitHub delivery");
+        ui.label("After each signed tag release, the workflow refreshes a stable manifest URL on the public dragon-updates branch. Use the channel-specific URL so clients continue discovering future releases without changing their configuration.");
+        ui.label("The source repository may be private, but client downloads must be hosted publicly because Dragon does not embed GitHub credentials.");
+    }
+
     fn updates_page(&mut self, ui: &mut egui::Ui) {
         self.update_service.poll(&mut self.update_status);
         ui.heading("Dragon Updates");
@@ -1039,7 +1119,7 @@ impl eframe::App for DragonApp {
                         ui.label("Known limitations: no in-app restore workflow, no automated self-repair, and no distributed backup replication yet.");
                     }
                     Page::Updates => self.updates_page(ui),
-                    Page::Settings => Self::placeholder(ui, "Settings", "Application, privacy, network, and resource settings will appear here."),
+                    Page::Settings => self.settings_page(ui),
                 }
             });
         });
