@@ -117,7 +117,7 @@ impl DragonApp {
         ui.label("• model.ckpt — integrity-checked native checkpoint");
         ui.add_space(8.0);
         ui.label("The checkpoint must have been trained with the matching tokenizer and dataset manifest. A missing or invalid artifact is never replaced with random weights or a remote model.");
-        ui.label("For low-memory systems, active inference checkpoints are limited to approximately 400 MiB on disk. Generation currently uses deterministic greedy decoding and is capped at 128 tokens.");
+        ui.label("For low-memory systems, active inference checkpoints are limited to approximately 400 MiB on disk. Generation supports configurable temperature, top-p sampling, repetition penalty, and a reproducible seed; replies remain capped at 128 tokens.");
         ui.add_space(8.0);
         ui.label("If no trained model is installed, the Assistant remains available as a conversation/history interface and reports that no model is configured.");
     }
@@ -126,6 +126,18 @@ impl DragonApp {
         ui.heading("Application Settings");
         ui.label("Configure signed GitHub updates for the Main Body host running this Dragon instance.");
         ui.add_space(10.0);
+
+        ui.heading("Assistant generation");
+        ui.label("These settings affect the next reply. Temperature 0 makes output deterministic; higher values increase variation.");
+        ui.add(egui::Slider::new(&mut self.settings.generation_temperature, 0.0..=2.0).text("Temperature"));
+        ui.add(egui::Slider::new(&mut self.settings.generation_top_p, 0.05..=1.0).text("Top-p"));
+        ui.add(egui::Slider::new(&mut self.settings.generation_repetition_penalty, 1.0..=2.0).text("Repetition penalty"));
+        ui.horizontal(|ui| {
+            ui.label("Sampling seed");
+            ui.add(egui::DragValue::new(&mut self.settings.generation_seed).speed(1));
+        });
+        ui.label("A fixed seed makes sampling reproducible for the same model and conversation.");
+        ui.add_space(12.0);
 
         ui.heading("Main Body GitHub updates");
         ui.label("Update scope: this installation only. Connected Dragon instances are not updated or restarted.");
@@ -178,9 +190,16 @@ impl DragonApp {
                         && self.settings.update_public_key_hex.chars().all(|c| c.is_ascii_hexdigit()),
                         "The Ed25519 public key must contain exactly 64 hexadecimal characters.");
                 }
+                let generation = crate::assistant::GenerationOptions {
+                    temperature: self.settings.generation_temperature,
+                    top_p: self.settings.generation_top_p,
+                    repetition_penalty: self.settings.generation_repetition_penalty,
+                    seed: self.settings.generation_seed,
+                }.validate()?;
                 let paths = AppPaths::discover()?;
                 paths.ensure()?;
                 self.settings.save(&paths.config.join("dragon.toml"))?;
+                self.assistant.configure_generation(generation)?;
                 self.update_service = UpdateService::start(self.settings.clone());
                 self.update_status = if self.settings.update_manifest_url.trim().is_empty()
                     || self.settings.update_public_key_hex.trim().is_empty() {
