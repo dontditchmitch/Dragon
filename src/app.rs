@@ -168,7 +168,7 @@ impl DragonApp {
 
         let mut save = false;
         ui.horizontal(|ui| {
-            if ui.button("Save update settings").clicked() { save = true; }
+            if ui.button("Save settings").clicked() { save = true; }
             if ui.button("Check for updates now").clicked() {
                 self.update_service.request_check();
                 self.update_status = UpdateStatus::Checking;
