@@ -259,7 +259,7 @@ mod tests {
 
         let model = DecoderModel::new(ModelConfig {
             vocab_size: tokenizer.vocabulary_size(),
-            context_length: 32,
+            context_length: 256,
             hidden_size: 8,
             num_layers: 1,
             num_attention_heads: 2,
