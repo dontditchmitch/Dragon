@@ -26,6 +26,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: dragon-signed-release
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build ${{ matrix.target }}
