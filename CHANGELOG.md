@@ -1,4 +1,7 @@
 ## Unreleased
+- Add response-only supervised instruction corpus encoding: verify each prepared split against its manifest SHA-256, tokenize instruction/response pairs, and emit aligned causal input/target sequences with prompt-masked and response-enabled loss positions.
+- Reject malformed, oversized, unauthorized/missing provenance fields, and over-context examples instead of silently truncating training targets. Add tests for response-mask alignment, split integrity, and overlong examples.
+- Document the current boundary: masked loss/backpropagation and a separate resumable SFT worker are still required before this corpus can be used to fine-tune weights.
 - Fix: the Assistant now tells the user whether no model is installed or an installed model failed to load (with the reason), instead of saying model loading is "planned for a later release".
 - Fix: the Training page no longer stays stuck in "running" if the training worker exits without a final event; a stopped run with zero steps no longer claims a checkpoint path.
 - Fix: failing to start the training or update-check worker thread is reported in the UI instead of panicking at startup/click.

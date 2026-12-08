@@ -13,6 +13,7 @@ pub mod model;
 pub mod model_config;
 pub mod inference;
 pub mod instruction_dataset;
+pub mod instruction_corpus;
 pub mod tensor;
 pub mod training;
 pub mod training_runner;
@@ -33,6 +34,7 @@ pub use model::{DecoderModel, DecoderModelGradients, ModelError, TrainingStepRes
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use inference::NativeLanguageModel;
 pub use instruction_dataset::{prepare_instruction_dataset, InstructionDatasetManifest, InstructionDatasetRequest, InstructionDatasetSummary, InstructionExample};
+pub use instruction_corpus::{load_supervised_split, InstructionCorpusError, SupervisedCorpus, SupervisedSequence};
 pub use tensor::{Tensor2D, TensorError};
 pub use training::{
     clip_gradients, cross_entropy_with_gradients, global_gradient_norm, AdamW, AdamWState,
