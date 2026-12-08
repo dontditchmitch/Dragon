@@ -1,5 +1,5 @@
 //! Background response-only SFT jobs. Source pretraining artifacts are immutable.
-use super::{evaluate_instruction_corpus,load_checkpoint,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress,ModelConfig,DecoderModel,InstructionExample,InstructionDatasetRequest,prepare_instruction_dataset};
+use super::{evaluate_instruction_corpus,load_checkpoint,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::{fs,path::{Path,PathBuf},sync::{atomic::{AtomicU8,Ordering},mpsc::{self,Receiver,Sender},Arc},thread,time::{Duration,SystemTime,UNIX_EPOCH}};
@@ -65,8 +65,8 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
 }
 #[cfg(test)]mod tests{
  use super::*;
- use std::time::Duration;
- #[test]fn sft_schedule_is_finite(){let c=opt_config(20);assert_eq!(c.total_steps,20);assert!(c.learning_rate_at(0).is_finite()&&c.learning_rate_at(0)>0.0)}
+ use super::super::{DecoderModel,ModelConfig,InstructionExample,InstructionDatasetRequest,prepare_instruction_dataset};
+  #[test]fn sft_schedule_is_finite(){let c=opt_config(20);assert_eq!(c.total_steps,20);assert!(c.learning_rate_at(0).is_finite()&&c.learning_rate_at(0)>0.0)}
  #[test]fn full_sft_run_evaluates_candidate_and_promotes_with_rollback_contract(){
   let root=std::env::temp_dir().join(format!("dragon-sft-integration-{}",uuid::Uuid::new_v4()));let _=fs::create_dir_all(&root);
   let input=root.join("examples.jsonl");let dataset=root.join("instruction-data");let source=root.join("source-run");let runs=root.join("sft-runs");let active=root.join("models").join("active");
@@ -83,11 +83,11 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   let metadata=CheckpointMetadata{tokenizer_sha256:tokenizer_fingerprint(&tokenizer).unwrap(),dataset_manifest_sha256:hex::encode(Sha256::digest(source_manifest)),code_revision:"test".into(),created_unix_seconds:1};
   save_checkpoint(source.join("model.ckpt"),&model,&optimizer,progress,metadata).unwrap();
   let config=InstructionTrainingJobConfig{dataset_dir:dataset,source_run_dir:source.clone(),runs_dir:runs,max_steps:1,seed:73,resume_run:None};
-  let(control_tx,control_rx)=mpsc::channel();let _=control_tx;let(control,_)= (Arc::new(AtomicU8::new(RUN)),control_rx);
+  let control=Arc::new(AtomicU8::new(RUN));
   let(tx,rx)=mpsc::channel();execute(config,control,tx).unwrap();
   let mut candidate=None;for event in rx.try_iter(){if let InstructionTrainingEvent::CandidateReady{run_dir,steps,validation_loss,test_loss}=event{assert_eq!(steps,1);assert!(validation_loss.is_finite()&&test_loss.is_finite());candidate=Some(run_dir)}}
   let candidate=candidate.expect("SFT candidate must be evaluated");assert_eq!(manifest(&candidate).unwrap().status,"evaluated");
   let backup=promote_instruction_candidate(&candidate,&active).unwrap();assert!(backup.is_none());assert!(NativeLanguageModel::load(&active).is_ok());
-  let _=fs::remove_dir_all(root);let _=Duration::from_secs(0);
+  let _=fs::remove_dir_all(root);
  }
 }
