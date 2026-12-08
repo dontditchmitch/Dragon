@@ -37,12 +37,17 @@ pub struct Settings {
     pub update_manifest_url: String,
     pub update_public_key_hex: String,
     pub update_channel: String,
+    pub generation_temperature: f32,
+    pub generation_top_p: f32,
+    pub generation_repetition_penalty: f32,
+    pub generation_seed: u64,
 }
 impl Default for Settings {
     fn default() -> Self { Self { display_name:"Dragon".into(), cpu_worker_limit:1,
         allow_internet_research:true, file_server_enabled:false, require_approval_for_destructive_actions:true,
         auto_update_enabled:false, update_manifest_url:String::new(), update_public_key_hex:String::new(),
-        update_channel:"stable".into() } }
+        update_channel:"stable".into(), generation_temperature:0.7, generation_top_p:0.9,
+        generation_repetition_penalty:1.12, generation_seed:42 } }
 }
 impl Settings {
     pub fn load_or_create(paths:&AppPaths)->Result<Self>{
@@ -60,6 +65,7 @@ mod tests {
   let s:Settings=toml::from_str("display_name = \"Custom\"\n").unwrap();
   assert_eq!(s.display_name,"Custom");assert_eq!(s.cpu_worker_limit,Settings::default().cpu_worker_limit);
   assert!(s.require_approval_for_destructive_actions);assert!(!s.auto_update_enabled);
+  assert_eq!(s.generation_temperature,0.7);assert_eq!(s.generation_top_p,0.9);
  }
  #[test] fn updates_are_disabled_by_default(){let s=Settings::default();assert!(s.update_manifest_url.is_empty());assert!(s.update_public_key_hex.is_empty());}
 }
