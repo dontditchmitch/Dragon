@@ -4,7 +4,7 @@
 //! training checkpoint are all present. No random initialization or remote model
 //! is substituted when an artifact is missing.
 use super::{load_checkpoint, tokenizer_fingerprint, DecoderModel, Tokenizer};
-use crate::assistant::{ChatRole, GenerationRequest, LanguageModel};
+use crate::assistant::{ChatRole, GenerationOptions, GenerationRequest, LanguageModel};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}};
@@ -21,6 +21,7 @@ pub struct NativeLanguageModel {
     tokenizer: Tokenizer,
     name: String,
     artifact_dir: PathBuf,
+    generation: std::sync::RwLock<GenerationOptions>,
 }
 
 impl NativeLanguageModel {
@@ -67,7 +68,8 @@ impl NativeLanguageModel {
             );
         }
         let name = format!("Dragon Native • {} parameters", model.parameter_count());
-        Ok(Self { model, tokenizer, name, artifact_dir: artifact_dir.to_path_buf() })
+        Ok(Self { model, tokenizer, name, artifact_dir: artifact_dir.to_path_buf(),
+            generation: std::sync::RwLock::new(GenerationOptions::default()) })
     }
 
     /// Return None when no active model directory exists. A partial or invalid
@@ -95,25 +97,17 @@ impl NativeLanguageModel {
         &self.artifact_dir
     }
 
-    fn next_token(&self, context: &[u32], generated: &[u32]) -> Result<u32> {
+    fn next_token(&self, context: &[u32], generated: &[u32],
+        options: GenerationOptions, rng: &mut u64) -> Result<u32> {
         let mut logits = self.model.forward_last(context, 0)
             .context("run Dragon Transformer inference pass")?;
-        // Penalize only recent generated tokens, never words in the prompt.
-        const REPETITION_PENALTY: f32 = 1.12;
-        const REPETITION_WINDOW: usize = 64;
-        for token in generated.iter().rev().take(REPETITION_WINDOW) {
+        for token in generated.iter().rev().take(64) {
             if let Some(value) = logits.get_mut(*token as usize) {
-                *value = if *value > 0.0 { *value / REPETITION_PENALTY }
-                    else { *value * REPETITION_PENALTY };
+                *value = if *value > 0.0 { *value / options.repetition_penalty }
+                    else { *value * options.repetition_penalty };
             }
         }
-        let mut best_token = 0_u32;
-        let mut best_logit = f32::NEG_INFINITY;
-        for (token, value) in logits.into_iter().enumerate() {
-            if !value.is_finite() { bail!("model produced non-finite next-token logits"); }
-            if value > best_logit { best_logit = value; best_token = token as u32; }
-        }
-        Ok(best_token)
+        select_token(&logits, options.temperature, options.top_p, rng)
     }
 
     /// Pack the conversation against the model's real token context window.
@@ -173,8 +167,11 @@ impl NativeLanguageModel {
 }
 
 impl LanguageModel for NativeLanguageModel {
-    fn name(&self) -> &str {
-        &self.name
+    fn name(&self) -> &str { &self.name }
+
+    fn configure_generation(&self, options: GenerationOptions) -> Result<()> {
+        *self.generation.write().map_err(|_| anyhow::anyhow!("generation settings lock was poisoned"))? = options.validate()?;
+        Ok(())
     }
 
     fn generate(&self, request: &GenerationRequest) -> Result<String> {
@@ -195,11 +192,14 @@ impl LanguageModel for NativeLanguageModel {
             .min(self.model.config().context_length.saturating_sub(tokens.len()));
         let mut generated = Vec::with_capacity(generation_limit);
         let mut previous_snapshot = String::new();
+        let options = *self.generation.read()
+            .map_err(|_| anyhow::anyhow!("generation settings lock was poisoned"))?;
+        let mut rng = options.seed.max(1);
         for _ in 0..generation_limit {
             if request.cancel.is_cancelled() {
                 break;
             }
-            let next = self.next_token(&tokens, &generated)?;
+            let next = self.next_token(&tokens, &generated, options, &mut rng)?;
             tokens.push(next);
             generated.push(next);
 
@@ -216,6 +216,50 @@ impl LanguageModel for NativeLanguageModel {
         self.tokenizer.decode_lossy(&generated)
             .context("decode generated Dragon response")
     }
+}
+
+
+/// Stable xorshift64* generator: no external RNG dependency and repeatable
+/// output for a fixed prompt, model, and configured seed.
+fn next_random(state: &mut u64) -> f64 {
+    let mut x = (*state).max(1);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    let value = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+    (value >> 11) as f64 / ((1_u64 << 53) as f64)
+}
+
+fn select_token(logits: &[f32], temperature: f32, top_p: f32, rng: &mut u64) -> Result<u32> {
+    if logits.is_empty() { bail!("model returned an empty vocabulary distribution"); }
+    if logits.iter().any(|v| !v.is_finite()) { bail!("model produced non-finite next-token logits"); }
+    let greedy = || logits.iter().enumerate().max_by(|a,b| a.1.total_cmp(b.1))
+        .map(|(i,_)| i as u32).ok_or_else(|| anyhow::anyhow!("model returned no token candidates"));
+    if temperature <= f32::EPSILON || top_p >= 1.0 && temperature <= 0.0 { return greedy(); }
+    let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut candidates: Vec<(usize, f64)> = logits.iter().enumerate()
+        .map(|(i, value)| (i, ((*value - max_logit) as f64 / temperature as f64).exp()))
+        .collect();
+    let total: f64 = candidates.iter().map(|(_,p)| p).sum();
+    if !total.is_finite() || total <= 0.0 { return greedy(); }
+    candidates.sort_by(|a,b| b.1.total_cmp(&a.1));
+    let mut cumulative = 0.0;
+    let mut keep = 0usize;
+    for (_, probability) in &candidates {
+        cumulative += *probability / total;
+        keep += 1;
+        if cumulative >= top_p as f64 { break; }
+    }
+    candidates.truncate(keep.max(1));
+    let retained: f64 = candidates.iter().map(|(_,p)| p).sum();
+    let target = next_random(rng) * retained;
+    let mut cursor = 0.0;
+    for (token, probability) in candidates {
+        cursor += probability;
+        if cursor >= target { return Ok(token as u32); }
+    }
+    greedy()
 }
 
 fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>> {
