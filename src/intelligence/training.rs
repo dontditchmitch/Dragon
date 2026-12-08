@@ -4,9 +4,8 @@
 //! token batching, gradient clipping, warmup/cosine scheduling, and AdamW
 //! with restorable optimizer state.
 //!
-//! This is not yet an end-to-end Transformer trainer: the decoder has no
-//! backward pass, so parameter gradients must come from a future model
-//! backpropagation implementation.
+//! The native decoder now supports full backpropagation and optimizer updates;
+//! response-only supervised training consumes aligned target masks.
 
 use super::Tensor2D;
 use serde::{Deserialize, Serialize};
