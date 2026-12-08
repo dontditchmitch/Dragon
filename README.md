@@ -11,7 +11,8 @@ Dragon is an early Rust desktop foundation for a portable, local-first personal 
 - Automatic local database/configuration backups with integrity checking and retention.
 - IPv4 UDP LAN discovery for installations sharing the same `dragon_id` (UDP port 45872), with live peer-count refresh, visible beacon-send errors, and stricter beacon validation.
 - Ed25519-signed update manifest verification, SHA-256 package verification, target/channel checks, a local cache for verified artifacts, background update discovery, and explicit user-approved installation through the independent updater.
-- A Windows/Linux signed release pipeline that publishes platform bootstrap bundles and target-specific manifests to a configured public release repository; see [release publishing](docs/RELEASE-PUBLISHING.md).
+- A Windows/Linux signed release pipeline that automatically builds and publishes on matching `v*` tags. Each release refreshes fixed channel manifest URLs on a dedicated `dragon-updates` branch, allowing installed clients to keep discovering updates without changing configuration. Public source repositories can host their own releases; private source repositories can use a separate public release host. See [release publishing](docs/RELEASE-PUBLISHING.md).
+- In-app update configuration for the trusted manifest URL, Ed25519 public key, stable/beta/development channel, and automatic background checks.
 - Windows PowerShell and Linux build-and-launch scripts.
 
 ## Dragon's own language model
@@ -32,7 +33,7 @@ Dragon's Noise XX identity-binding and pairing design is documented in `docs/SEC
 
 ## Important limitations
 
-This is a foundation release, not a complete distributed assistant. LAN discovery is **not** secure pairing and does not provide authenticated or encrypted peer transport. There is no distributed consensus, Main Body election, shared-memory replication, peer-to-peer package serving, or automatic update installation/rollback. The update verification code requires a configured trusted public key and update endpoint before it can be used operationally. Do not expose the discovery port to the public internet.
+This is a foundation release, not a complete distributed assistant. LAN discovery is **not** secure pairing and does not provide authenticated or encrypted peer transport. There is no distributed consensus, Main Body election, shared-memory replication, or peer-to-peer package serving. Signed client updates use an independent local updater with an early-startup rollback check. The signed update client requires a configured trusted public key and update endpoint before it can be used operationally. Configure these in Settings → GitHub live updates. Do not expose the discovery port to the public internet.
 
 ## Requirements
 
