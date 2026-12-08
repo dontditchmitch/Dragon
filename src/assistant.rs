@@ -100,11 +100,38 @@ impl GenerationRequest {
     }
 }
 
+/// Runtime decoding controls. Values are validated before they reach a backend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenerationOptions {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub repetition_penalty: f32,
+    pub seed: u64,
+}
+impl Default for GenerationOptions {
+    fn default() -> Self {
+        Self { temperature: 0.7, top_p: 0.9, repetition_penalty: 1.12, seed: 42 }
+    }
+}
+impl GenerationOptions {
+    pub fn validate(self) -> Result<Self> {
+        anyhow::ensure!(self.temperature.is_finite() && (0.0..=2.0).contains(&self.temperature),
+            "temperature must be between 0.0 and 2.0");
+        anyhow::ensure!(self.top_p.is_finite() && (0.05..=1.0).contains(&self.top_p),
+            "top-p must be between 0.05 and 1.0");
+        anyhow::ensure!(self.repetition_penalty.is_finite() && (1.0..=2.0).contains(&self.repetition_penalty),
+            "repetition penalty must be between 1.0 and 2.0");
+        Ok(self)
+    }
+}
+
 /// A text-generation backend. Implementations must be safe to call from the
 /// inference worker thread.
 pub trait LanguageModel: Send + Sync {
     fn name(&self) -> &str;
     fn generate(&self, request: &GenerationRequest) -> Result<String>;
+    /// Apply runtime decoding controls. Backends that do not support them may ignore the request.
+    fn configure_generation(&self, _options: GenerationOptions) -> Result<()> { Ok(()) }
 
     /// Stream complete decoded snapshots as generation advances. The default
     /// keeps existing backends source-compatible; token-native backends should
@@ -199,11 +226,13 @@ pub struct Engine {
     events: Receiver<Event>,
     next_id: u64,
     model_name: String,
+    model: Arc<dyn LanguageModel>,
 }
 
 impl Engine {
     pub fn start(model: Arc<dyn LanguageModel>) -> Result<Self> {
         let model_name = model.name().to_string();
+        let worker_model = Arc::clone(&model);
         let (job_sender, job_receiver) = mpsc::sync_channel::<Job>(JOB_QUEUE_DEPTH);
         let (event_sender, event_receiver) = mpsc::channel::<Event>();
         thread::Builder::new()
@@ -230,7 +259,7 @@ impl Engine {
                                 });
                             }
                         };
-                        model.generate_stream(&request, &mut publish)
+                        worker_model.generate_stream(&request, &mut publish)
                     }));
                     let event = if request.cancel.is_cancelled() {
                         Event::Cancelled { id }
@@ -250,11 +279,15 @@ impl Engine {
                 }
             })
             .context("start inference worker")?;
-        Ok(Self { jobs: job_sender, events: event_receiver, next_id: 1, model_name })
+        Ok(Self { jobs: job_sender, events: event_receiver, next_id: 1, model_name, model })
     }
 
     pub fn model_name(&self) -> &str {
         &self.model_name
+    }
+
+    pub fn configure_generation(&self, options: GenerationOptions) -> Result<()> {
+        self.model.configure_generation(options.validate()?)
     }
 
     /// Queue a request. Fails immediately, without blocking the UI, when the
@@ -322,6 +355,10 @@ impl Assistant {
 
     pub fn model_name(&self) -> &str {
         self.engine.model_name()
+    }
+
+    pub fn configure_generation(&self, options: GenerationOptions) -> Result<()> {
+        self.engine.configure_generation(options)
     }
 
     pub fn is_busy(&self) -> bool {
