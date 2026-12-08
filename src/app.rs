@@ -33,6 +33,9 @@ pub struct DragonApp {
     dataset_contains_private: bool,
     dataset_private_authorized: bool,
     personality_rows: Vec<crate::memory::PersonalityRow>,
+    personality_proposals: Vec<crate::memory::ProposalRow>,
+    personality_readings: Vec<crate::personality::StateReading>,
+    personality_notes: Vec<String>,
     personality_file: String,
     personality_status: Option<String>,
     dataset_status: Option<String>,
@@ -79,6 +82,9 @@ impl DragonApp {
             resumable_runs: Vec::new(),
             resume_runs_status: "Saved runs have not been scanned yet.".into(),
             personality_rows: Vec::new(),
+            personality_proposals: Vec::new(),
+            personality_readings: Vec::new(),
+            personality_notes: Vec::new(),
             personality_file: String::new(),
             personality_status: None,
         };
@@ -88,6 +94,10 @@ impl DragonApp {
 
     /// Reload stored traits and hand the resulting style note to the Assistant.
     fn reload_personality(&mut self) {
+        match self.database.list_weight_proposals() {
+            Ok(rows) => self.personality_proposals = rows,
+            Err(error) => self.personality_status = Some(format!("Could not load proposals: {error}")),
+        }
         match self.database.list_personality_traits() {
             Ok(rows) => {
                 self.assistant.set_style_note(crate::personality::style_note(&rows));
@@ -104,8 +114,15 @@ impl DragonApp {
 
     fn refresh_personality(&mut self) {
         let dir = self.dataset_dir_for_personality();
-        self.personality_status = Some(match crate::personality::refresh_derived(&self.database, dir.as_deref()) {
-            Ok(count) => format!("Refreshed from memories and training data: {count} derived trait(s)."),
+        self.personality_status = Some(match crate::agents::refresh_via_submanager(&self.database, dir.as_deref()) {
+            Ok(summary) => {
+                self.personality_readings = summary.readings;
+                self.personality_notes = summary.notes;
+                format!(
+                    "SubManager review finished: {} derived trait(s), {} new weight-shift proposal(s) awaiting your decision.",
+                    summary.derived_traits, summary.proposals_added
+                )
+            }
             Err(error) => format!("Refresh failed: {error:#}"),
         });
         self.reload_personality();
@@ -182,6 +199,51 @@ impl DragonApp {
             changed = true;
         }
         if changed { self.reload_personality(); }
+
+        ui.add_space(10.0);
+        ui.heading("SubManager: emotion and state map");
+        ui.label("The SubManager is an agent that talks only to the Manager. It reads your memories and training text against this map and can only propose model changes; it cannot change weights itself.");
+        egui::CollapsingHeader::new("Emotion and state map").show(ui, |ui| {
+            for state in crate::personality::EMOTION_MAP {
+                let valence = match state.valence { 1 => "positive", 0 => "neutral", _ => "negative" };
+                ui.label(format!("{} ({valence}): {}", state.name, state.cues.join(", ")));
+            }
+        });
+        if !self.personality_readings.is_empty() {
+            ui.label("Latest reading from your memories:");
+            for reading in &self.personality_readings {
+                ui.label(format!("• {}: {:.0}% of {} samples", reading.name, reading.share * 100.0, reading.sample_count));
+            }
+        }
+        for note in &self.personality_notes {
+            ui.weak(note);
+        }
+
+        ui.add_space(6.0);
+        ui.heading("Weight-shift proposals");
+        ui.label("Approving a proposal records your consent for a future evaluated fine-tuning run. It does not change the model. Any real change still goes through training, evaluation, promotion and rollback.");
+        if self.personality_proposals.is_empty() {
+            ui.label("No proposals.");
+        }
+        let mut decision: Option<(String, bool)> = None;
+        for proposal in &self.personality_proposals {
+            ui.group(|ui| {
+                ui.label(format!("{} — {}", proposal.state, proposal.status));
+                ui.label(&proposal.rationale);
+                if proposal.status == "pending" {
+                    ui.horizontal(|ui| {
+                        if ui.button("Approve").clicked() { decision = Some((proposal.id.clone(), true)); }
+                        if ui.button("Reject").clicked() { decision = Some((proposal.id.clone(), false)); }
+                    });
+                }
+            });
+        }
+        if let Some((id, approved)) = decision {
+            if let Err(error) = self.database.decide_weight_proposal(&id, approved) {
+                self.personality_status = Some(format!("Could not record decision: {error}"));
+            }
+            self.reload_personality();
+        }
 
         ui.add_space(10.0);
         ui.heading("What the Assistant receives");

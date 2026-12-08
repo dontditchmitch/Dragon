@@ -158,7 +158,7 @@ pub fn derive_from_texts(samples: &[String]) -> Vec<(TraitKind, String)> {
     out
 }
 
-fn read_training_sample(dataset_dir: &Path) -> Vec<String> {
+pub(crate) fn read_training_sample(dataset_dir: &Path) -> Vec<String> {
     let path = dataset_dir.join("train.txt");
     let Ok(file) = fs::File::open(&path) else { return Vec::new() };
     let mut bytes = Vec::new();
@@ -175,8 +175,61 @@ fn read_training_sample(dataset_dir: &Path) -> Vec<String> {
     lines
 }
 
+/// One entry of the emotion/state map: a named state, whether it is a
+/// positive (+1), neutral (0) or negative (-1) state, and the whole-word cues
+/// that indicate it in text.
+#[derive(Clone, Copy, Debug)]
+pub struct EmotionState {
+    pub name: &'static str,
+    pub valence: i8,
+    pub cues: &'static [&'static str],
+}
+
+pub const EMOTION_MAP: &[EmotionState] = &[
+    EmotionState { name: "enthusiastic", valence: 1, cues: &["love", "great", "awesome", "amazing", "excited", "fantastic"] },
+    EmotionState { name: "curious", valence: 1, cues: &["why", "how", "wonder", "curious", "explore", "learn"] },
+    EmotionState { name: "calm", valence: 0, cues: &["okay", "fine", "calm", "steady", "thanks", "thank"] },
+    EmotionState { name: "frustrated", valence: -1, cues: &["annoying", "broken", "stupid", "again", "wrong", "hate", "useless"] },
+    EmotionState { name: "worried", valence: -1, cues: &["worried", "afraid", "scared", "anxious", "nervous", "stress"] },
+    EmotionState { name: "low", valence: -1, cues: &["sad", "tired", "lonely", "hopeless", "miserable", "exhausted"] },
+];
+
+/// How often a state appears across a set of samples.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateReading {
+    pub name: &'static str,
+    pub valence: i8,
+    /// Fraction of samples (0.0..=1.0) showing at least one cue for the state.
+    pub share: f32,
+    pub sample_count: usize,
+}
+
+/// Score samples against the emotion map. Deterministic whole-word matching;
+/// returns one reading per state in map order. Empty input yields no readings.
+pub fn read_states(samples: &[String]) -> Vec<StateReading> {
+    let usable: Vec<String> = samples.iter().map(|s| s.to_lowercase()).filter(|s| !s.trim().is_empty()).collect();
+    if usable.is_empty() {
+        return Vec::new();
+    }
+    let total = usable.len();
+    EMOTION_MAP
+        .iter()
+        .map(|state| {
+            let hits = usable
+                .iter()
+                .filter(|text| {
+                    text.split(|c: char| !c.is_alphanumeric())
+                        .any(|word| state.cues.contains(&word))
+                })
+                .count();
+            StateReading { name: state.name, valence: state.valence, share: hits as f32 / total as f32, sample_count: total }
+        })
+        .collect()
+}
+
 /// Re-derive memory- and training-based traits. `dataset_dir` is the prepared
 /// dataset directory, if any. Returns the number of derived traits now stored.
+#[allow(dead_code)]
 pub fn refresh_derived(database: &Database, dataset_dir: Option<&Path>) -> Result<usize> {
     let mut samples = database.recent_user_messages(MAX_SAMPLE_MESSAGES)?;
     samples.extend(database.recent_memory_texts(MAX_SAMPLE_MESSAGES)?);
@@ -256,6 +309,17 @@ mod tests {
             source_ref: String::new(),
             enabled,
         }
+    }
+
+    #[test]
+    fn reads_whole_word_state_cues_only() {
+        let samples: Vec<String> = vec!["I love this!".into(), "so awesome".into(), "whyever not".into(), "hello".into()];
+        let readings = read_states(&samples);
+        let enthusiastic = readings.iter().find(|r| r.name == "enthusiastic").unwrap();
+        assert_eq!(enthusiastic.share, 0.5);
+        // "whyever" must not match the cue "why".
+        assert_eq!(readings.iter().find(|r| r.name == "curious").unwrap().share, 0.0);
+        assert!(read_states(&[]).is_empty());
     }
 
     #[test]

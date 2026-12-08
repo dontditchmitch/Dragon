@@ -3,6 +3,18 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use uuid::Uuid;
 
+/// A submanager proposal to shift the model. It is only a request: it never
+/// changes model files by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposalRow {
+    pub id: String,
+    pub state: String,
+    pub share: f32,
+    pub sample_count: usize,
+    pub rationale: String,
+    pub status: String,
+}
+
 /// One stored personality trait or quirk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalityRow {
@@ -64,6 +76,15 @@ impl Database {
                 version INTEGER NOT NULL DEFAULT 1
              );
              CREATE INDEX IF NOT EXISTS idx_memories_scope_category ON memories(scope, category);
+             CREATE TABLE IF NOT EXISTS weight_proposals (
+                id TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                share REAL NOT NULL,
+                sample_count INTEGER NOT NULL,
+                rationale TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+                created_at TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS personality_traits (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL CHECK(kind IN ('trait','quirk')),
@@ -265,6 +286,42 @@ impl Database {
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Record a proposal to shift the model. Returns false (and stores nothing)
+    /// when the same state already has a pending proposal or one created within
+    /// the cooldown, so a persistent mood cannot flood the queue.
+    pub fn add_weight_proposal(&self, state: &str, share: f32, sample_count: usize, rationale: &str, cooldown_days: i64) -> Result<bool> {
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(cooldown_days)).to_rfc3339();
+        let recent: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM weight_proposals WHERE state=?1 AND (status='pending' OR created_at>?2)",
+            params![state, cutoff], |row| row.get(0))?;
+        if recent > 0 { return Ok(false); }
+        self.connection.execute(
+            "INSERT INTO weight_proposals(id,state,share,sample_count,rationale,status,created_at) VALUES(?1,?2,?3,?4,?5,'pending',?6)",
+            params![Uuid::new_v4().to_string(), state, share as f64, sample_count as i64, rationale, chrono::Utc::now().to_rfc3339()],
+        )?;
+        Ok(true)
+    }
+
+    pub fn list_weight_proposals(&self) -> Result<Vec<ProposalRow>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id,state,share,sample_count,rationale,status FROM weight_proposals ORDER BY created_at DESC, rowid DESC LIMIT 50")?;
+        let rows = statement.query_map([], |row| Ok(ProposalRow {
+            id: row.get(0)?, state: row.get(1)?, share: row.get::<_, f64>(2)? as f32,
+            sample_count: row.get::<_, i64>(3)? as usize, rationale: row.get(4)?, status: row.get(5)?,
+        }))?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
+    }
+
+    /// Only a pending proposal can be decided; returns whether one was changed.
+    pub fn decide_weight_proposal(&self, id: &str, approved: bool) -> Result<bool> {
+        let status = if approved { "approved" } else { "rejected" };
+        let changed = self.connection.execute(
+            "UPDATE weight_proposals SET status=?1 WHERE id=?2 AND status='pending'", params![status, id])?;
+        Ok(changed > 0)
     }
 
     /// The user's own most recent chat messages, newest first.
