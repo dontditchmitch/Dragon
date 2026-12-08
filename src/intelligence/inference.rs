@@ -236,7 +236,7 @@ fn select_token(logits: &[f32], temperature: f32, top_p: f32, rng: &mut u64) -> 
     if logits.iter().any(|v| !v.is_finite()) { bail!("model produced non-finite next-token logits"); }
     let greedy = || logits.iter().enumerate().max_by(|a,b| a.1.total_cmp(b.1))
         .map(|(i,_)| i as u32).ok_or_else(|| anyhow::anyhow!("model returned no token candidates"));
-    if temperature <= f32::EPSILON || top_p >= 1.0 && temperature <= 0.0 { return greedy(); }
+    if temperature <= f32::EPSILON { return greedy(); }
     let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut candidates: Vec<(usize, f64)> = logits.iter().enumerate()
         .map(|(i, value)| (i, ((*value - max_logit) as f64 / temperature as f64).exp()))
@@ -328,6 +328,37 @@ mod tests {
         };
         save_checkpoint(dir.join("model.ckpt"), &model, &optimizer, progress, metadata).unwrap();
         dir
+    }
+
+    #[test]
+    fn temperature_zero_selects_the_greedy_token() {
+        let mut seed = 9;
+        assert_eq!(select_token(&[0.1, 2.0, 1.0], 0.0, 0.9, &mut seed).unwrap(), 1);
+    }
+
+    #[test]
+    fn sampling_is_reproducible_for_a_fixed_seed() {
+        let logits = [0.0, 0.2, 0.4, 0.8, 1.0];
+        let mut first_seed = 1234;
+        let mut second_seed = 1234;
+        let first = (0..20).map(|_| select_token(&logits, 0.8, 0.9, &mut first_seed).unwrap()).collect::<Vec<_>>();
+        let second = (0..20).map(|_| select_token(&logits, 0.8, 0.9, &mut second_seed).unwrap()).collect::<Vec<_>>();
+        assert_eq!(first, second);
+        assert!(first.iter().all(|token| *token < logits.len() as u32));
+    }
+
+    #[test]
+    fn nucleus_sampling_with_small_top_p_keeps_the_highest_logit() {
+        let mut seed = 7;
+        for _ in 0..32 {
+            assert_eq!(select_token(&[0.0, 1.0, 8.0], 1.0, 0.05, &mut seed).unwrap(), 2);
+        }
+    }
+
+    #[test]
+    fn sampling_rejects_non_finite_logits() {
+        let mut seed = 1;
+        assert!(select_token(&[0.0, f32::NAN], 0.7, 0.9, &mut seed).is_err());
     }
 
     #[test]
