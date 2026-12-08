@@ -780,4 +780,74 @@ mod tests {
         assert!(promote_candidate(&root, root.join("active")).unwrap_err().contains("fully evaluated"));
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn promotion_uses_verified_backup_when_primary_checkpoint_is_corrupt() {
+        let root = temp_dir();
+        let run_dir = root.join("candidate");
+        let active_dir = root.join("active");
+        fs::create_dir_all(&run_dir).unwrap();
+
+        let tokenizer = Tokenizer::train(["dragon promotion fallback fixture"], 256, 2).unwrap();
+        let tokenizer_bytes = serde_json::to_vec_pretty(&tokenizer).unwrap();
+        fs::write(run_dir.join("tokenizer.json"), &tokenizer_bytes).unwrap();
+        let dataset_bytes = br#"{"dataset":"promotion-fixture","version":1}"#;
+        fs::write(run_dir.join("dataset-manifest.json"), dataset_bytes).unwrap();
+
+        let model = DecoderModel::new(ModelConfig {
+            vocab_size: tokenizer.vocabulary_size(),
+            context_length: 128,
+            hidden_size: 64,
+            num_layers: 2,
+            num_attention_heads: 4,
+            intermediate_size: 128,
+        }, 7).unwrap();
+        let optimizer = AdamW::new(TrainingConfig {
+            warmup_steps: 1,
+            total_steps: 1,
+            ..TrainingConfig::default()
+        }, model.parameter_count() as usize).unwrap();
+        let metadata = CheckpointMetadata {
+            tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
+            dataset_manifest_sha256: hex::encode(Sha256::digest(dataset_bytes)),
+            code_revision: "promotion-fallback-test".into(),
+            created_unix_seconds: 1,
+        };
+        let checkpoint = run_dir.join("model.ckpt");
+        super::super::save_checkpoint(
+            &checkpoint,
+            &model,
+            &optimizer,
+            TrainingProgress {
+                optimizer_step: 1,
+                tokens_processed: 64,
+                next_batch_index: 1,
+                seed: 7,
+                run_config_json: expected_training_run_identity().unwrap(),
+            },
+            metadata,
+        ).unwrap();
+
+        fs::copy(&checkpoint, run_dir.join("model.ckpt.bak")).unwrap();
+        fs::write(&checkpoint, b"corrupt-primary-checkpoint").unwrap();
+        write_run_manifest(&run_dir, &TrainingRunManifest {
+            format_version: RUN_FORMAT_VERSION,
+            status: "evaluated".into(),
+            max_steps: 1,
+            seed: 7,
+            dataset_manifest_sha256: hex::encode(Sha256::digest(dataset_bytes)),
+            train_corpus_sha256: "a".repeat(64),
+            validation_corpus_sha256: "b".repeat(64),
+            test_corpus_sha256: "c".repeat(64),
+            created_unix_seconds: 1,
+            validation_loss: Some(1.0),
+            test_loss: Some(1.1),
+        }).unwrap();
+
+        promote_candidate(&run_dir, &active_dir).unwrap();
+        assert!(super::super::NativeLanguageModel::load(&active_dir).is_ok());
+        assert!(active_dir.join("model.ckpt").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
