@@ -148,6 +148,14 @@ impl LanguageModel for NativeLanguageModel {
     }
 
     fn generate(&self, request: &GenerationRequest) -> Result<String> {
+        self.generate_stream(request, &mut |_| {})
+    }
+
+    fn generate_stream(
+        &self,
+        request: &GenerationRequest,
+        on_update: &mut dyn FnMut(&str),
+    ) -> Result<String> {
         if request.cancel.is_cancelled() {
             return Ok(String::new());
         }
@@ -156,6 +164,7 @@ impl LanguageModel for NativeLanguageModel {
             .min(MAX_GENERATION_TOKENS)
             .min(self.model.config().context_length.saturating_sub(tokens.len()));
         let mut generated = Vec::with_capacity(generation_limit);
+        let mut previous_snapshot = String::new();
         for _ in 0..generation_limit {
             if request.cancel.is_cancelled() {
                 break;
@@ -163,6 +172,16 @@ impl LanguageModel for NativeLanguageModel {
             let next = self.next_token(&tokens)?;
             tokens.push(next);
             generated.push(next);
+
+            // Publish a full decoded snapshot rather than a byte delta. The
+            // tokenizer is byte-level, so a token may end in the middle of a
+            // UTF-8 code point; replacement snapshots keep the UI valid.
+            let snapshot = self.tokenizer.decode_lossy(&generated)
+                .context("decode partial Dragon response")?;
+            if snapshot != previous_snapshot {
+                on_update(&snapshot);
+                previous_snapshot = snapshot;
+            }
         }
         self.tokenizer.decode_lossy(&generated)
             .context("decode generated Dragon response")
