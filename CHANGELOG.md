@@ -1,4 +1,5 @@
 ## Unreleased
+- Add masked cross-entropy and complete decoder backpropagation/optimizer updates for response-only supervised instruction tuning; prompt tokens remain context but contribute no loss.
 - Fix: dataset preparation now runs on a background worker instead of the UI thread, so large source files no longer freeze the window. Preparation and training cannot run at the same time, since preparation replaces the split files and manifest.
 - Add response-only supervised instruction corpus encoding: verify each prepared split against its manifest SHA-256, tokenize instruction/response pairs, and emit aligned causal input/target sequences with prompt-masked and response-enabled loss positions.
 - Reject malformed, oversized, unauthorized/missing provenance fields, and over-context examples instead of silently truncating training targets. Add tests for response-mask alignment, split integrity, and overlong examples.
