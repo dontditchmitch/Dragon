@@ -631,8 +631,12 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     let staging = parent.join(format!("active.staging-{}-{nonce}", std::process::id()));
     fs::create_dir(&staging).map_err(|e| e.to_string())?;
     for file in ["tokenizer.json", "dataset-manifest.json"] {
-        let copied = fs::copy(run_dir.join(file), staging.join(file))
-            .and_then(|_| fs::File::open(staging.join(file)).and_then(|file| file.sync_all()));
+        let copied = fs::copy(run_dir.join(file), staging.join(file)).and_then(|_| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(staging.join(file))
+                .and_then(|file| file.sync_all())
+        });
         if let Err(error) = copied {
             let _ = fs::remove_dir_all(&staging);
             return Err(format!("could not stage {file}: {error}"));
