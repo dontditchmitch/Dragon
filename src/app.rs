@@ -323,7 +323,15 @@ impl DragonApp {
                     });
                 }
                 if busy {
-                    ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });
+                    let partial = self.assistant.streaming_reply();
+                    if !partial.is_empty() {
+                        ui.group(|ui| {
+                            ui.strong("Dragon");
+                            ui.label(partial);
+                        });
+                    } else {
+                        ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });
+                    }
                 }
             });
 
