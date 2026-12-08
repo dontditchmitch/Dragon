@@ -266,8 +266,11 @@ mod tests {
             max_tokens: 4,
             cancel: CancelToken::default(),
         };
-        let reply = model.generate(&request).unwrap();
+        let mut snapshots = Vec::new();
+        let reply = model.generate_stream(&request, &mut |text| snapshots.push(text.to_string())).unwrap();
         assert!(reply.chars().count() <= 4);
+        assert!(!snapshots.is_empty());
+        assert_eq!(snapshots.last().map(String::as_str), Some(reply.as_str()));
         fs::remove_dir_all(dir).unwrap();
     }
 
