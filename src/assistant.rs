@@ -282,11 +282,6 @@ impl Engine {
         Ok(Self { jobs: job_sender, events: event_receiver, next_id: 1, model_name, model })
     }
 
-    /// Configure an optional tone-only personality note for subsequent requests.
-    pub fn set_style_note(&mut self, note: Option<String>) {
-        self.style_note = note.filter(|value| !value.trim().is_empty()).map(|value| value.chars().take(400).collect());
-    }
-
     pub fn model_name(&self) -> &str {
         &self.model_name
     }
@@ -359,6 +354,11 @@ impl Assistant {
             streaming_reply: String::new(),
             style_note: None,
         })
+    }
+
+    /// Configure an optional tone-only personality note for subsequent requests.
+    pub fn set_style_note(&mut self, note: Option<String>) {
+        self.style_note = note.filter(|value| !value.trim().is_empty()).map(|value| value.chars().take(400).collect());
     }
 
     pub fn model_name(&self) -> &str {
