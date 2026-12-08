@@ -1,6 +1,6 @@
-# Independent updater and live update client
+# Main Body self-update and independent updater
 
-Dragon's update discovery and installation are separate operations. Automatic checks are opt-in and disabled by default. Installing any release always requires an explicit user action in the desktop Updates page.
+Dragon's first update phase targets only the running Main Body installation. It does not distribute updates to connected Dragon instances. Discovery and installation are separate operations. Automatic checks are opt-in and disabled by default. Installing any release always requires an explicit user action in the desktop Main Body Updates page.
 
 ## Client configuration
 
@@ -13,7 +13,7 @@ update_public_key_hex = "<32-byte Ed25519 public key as 64 hex characters>"
 update_channel = "stable"
 ```
 
-The manifest URL is platform-specific: use `manifest-windows-x86_64.json` on Windows or `manifest-linux-x86_64.json` on Linux. The release workflow keeps these URLs current on the public `dragon-updates` branch; replace `stable` with `beta` or `development` for those channels. The public key is the contents of the `UPDATE-PUBLIC-KEY.txt` asset for that release. The source repository can remain private, but the release asset repository must be public because Dragon clients do not send GitHub credentials. See [the signed release publishing guide](RELEASE-PUBLISHING.md) for setup. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the user's explicit **Download, verify & restart** action.
+The manifest URL is platform-specific: use `manifest-windows-x86_64.json` on Windows or `manifest-linux-x86_64.json` on Linux. The release workflow keeps these URLs current on the public `dragon-updates` branch; replace `stable` with `beta` or `development` for those channels. The public key is the contents of the `UPDATE-PUBLIC-KEY.txt` asset for that release. The source repository can remain private, but the release asset repository must be public because Dragon clients do not send GitHub credentials. See [the signed release publishing guide](RELEASE-PUBLISHING.md) for setup. Supported channels are `stable`, `beta`, and `development`. When automatic checks are enabled, the desktop client checks the signed manifest at startup and every six hours in the background. When automatic checks are disabled, the user can still request a manual check from the Updates page. A discovered release is only reported; it is never installed without the Main Body operator's explicit **Download, verify & restart** action. The package is downloaded and applied locally to this Main Body host only.
 
 ## Signed release format
 
