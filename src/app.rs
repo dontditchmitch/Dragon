@@ -561,20 +561,24 @@ impl DragonApp {
             ui.label("Default source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
             ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
         });
+        let mut mapping_changed = false;
         ui.collapsing("JSON field mapping (dotted paths supported)", |ui| {
             let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
-                ui.horizontal(|ui| { ui.label(label); ui.text_edit_singleline(value.get_or_insert_with(String::new)); });
+                let mut changed = false;
+                ui.horizontal(|ui| { ui.label(label); changed = ui.text_edit_singleline(value.get_or_insert_with(String::new)).changed(); });
+                changed
             };
-            field(ui, "Record array path", &mut self.sft_json_mapping.record_array);
-            field(ui, "Instruction", &mut self.sft_json_mapping.instruction);
-            field(ui, "Response", &mut self.sft_json_mapping.response);
-            field(ui, "Question", &mut self.sft_json_mapping.question);
-            field(ui, "Answer", &mut self.sft_json_mapping.answer);
-            field(ui, "Conversation messages", &mut self.sft_json_mapping.messages);
-            field(ui, "Message role", &mut self.sft_json_mapping.role);
-            field(ui, "Message content", &mut self.sft_json_mapping.content);
+            mapping_changed |= field(ui, "Record array path", &mut self.sft_json_mapping.record_array);
+            mapping_changed |= field(ui, "Instruction", &mut self.sft_json_mapping.instruction);
+            mapping_changed |= field(ui, "Response", &mut self.sft_json_mapping.response);
+            mapping_changed |= field(ui, "Question", &mut self.sft_json_mapping.question);
+            mapping_changed |= field(ui, "Answer", &mut self.sft_json_mapping.answer);
+            mapping_changed |= field(ui, "Conversation messages", &mut self.sft_json_mapping.messages);
+            mapping_changed |= field(ui, "Message role", &mut self.sft_json_mapping.role);
+            mapping_changed |= field(ui, "Message content", &mut self.sft_json_mapping.content);
             ui.label("Leave default fields unchanged for standard instruction/response or chat-message JSON.");
         });
+        if mapping_changed { self.sft_json_preview = None; self.sft_training_approved = false; }
         let preview_enabled = self.sft_json_preview_job.is_none() && self.sft_prepare_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty() && !self.sft_json_source.trim().is_empty()
             && !self.sft_json_license.trim().is_empty();
