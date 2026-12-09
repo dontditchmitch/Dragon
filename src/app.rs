@@ -65,6 +65,7 @@ pub struct DragonApp {
     sft_private_authorized: bool,
     sft_prepare_job: Option<std::sync::mpsc::Receiver<String>>,
     sft_prepare_status: Option<String>,
+    sft_training_approved: bool,
 }
 
 impl DragonApp {
@@ -103,7 +104,7 @@ impl DragonApp {
             sft_input_jsonl: String::new(), sft_dataset_name: "Dragon instruction corpus".into(),
             sft_language: "en".into(), sft_output_dir: String::new(),
             sft_contains_private: false, sft_private_authorized: false,
-            sft_prepare_job: None, sft_prepare_status: None,
+            sft_prepare_job: None, sft_prepare_status: None, sft_training_approved: false,
         }
     }
 
@@ -479,7 +480,7 @@ impl DragonApp {
         let Some(receiver) = &self.sft_prepare_job else { return };
         match receiver.try_recv() {
             Ok(status) => {
-                if status.starts_with("Prepared ") { self.sft_dataset_dir = self.sft_output_dir.clone(); }
+                if status.starts_with("Prepared ") { self.sft_dataset_dir = self.sft_output_dir.clone(); self.sft_training_approved = false; }
                 self.sft_prepare_status = Some(status);
                 self.sft_prepare_job = None;
             }
@@ -584,7 +585,17 @@ impl DragonApp {
                 Err(error) => self.sft_prepare_status = Some(format!("Could not start instruction dataset preparation: {error}")),
             }
         }
-        if let Some(status) = &self.sft_prepare_status { ui.label(status); }
+        if let Some(status) = &self.sft_prepare_status {
+            ui.label(status);
+            if status.starts_with("Prepared ") && !self.sft_training_approved {
+                if ui.button("Yes — train on this validated instruction dataset").clicked() {
+                    self.sft_training_approved = true;
+                    self.sft_status = "Instruction dataset approved. Start SFT is now enabled.".into();
+                }
+            } else if status.starts_with("Prepared ") && self.sft_training_approved {
+                ui.label("Instruction dataset approved for supervised fine-tuning.");
+            }
+        }
         ui.label("The resulting directory is selected as the SFT dataset after preparation completes.");
         ui.label("Starting model — select an evaluated Dragon pretraining run:");
         let mut scan_sources = false;
@@ -645,7 +656,7 @@ impl DragonApp {
             if self.sft_job.is_none() {
                 let valid_steps = self.sft_steps.trim().parse::<u64>().is_ok_and(|n| (1..=100_000).contains(&n));
                 start = ui.add_enabled(valid_steps && self.sft_prepare_job.is_none() && !self.sft_source_run.trim().is_empty()
-                    && !self.sft_dataset_dir.trim().is_empty(), egui::Button::new("Start SFT")).clicked();
+                    && !self.sft_dataset_dir.trim().is_empty() && self.sft_training_approved, egui::Button::new("Start SFT (approved dataset)")).clicked();
             } else {
                 pause = ui.button("Pause SFT").clicked();
                 resume = ui.button("Resume SFT").clicked();
@@ -856,15 +867,16 @@ impl DragonApp {
                     let status = match prepare_dataset(&request) {
                         Ok(summary) => match evaluate_prepared_dataset(&request.output_dir) {
                         Ok(evaluation) => {
+                            let outcome = if evaluation.training_compatible { "EVALUATION_PASSED" } else { "EVALUATION_BLOCKED" };
                             let warning_text = if evaluation.warnings.is_empty() {
                                 "No dataset-size or duplicate warnings.".to_owned()
                             } else { format!("Warnings: {}", evaluation.warnings.join(" ")) };
                             format!(
-                                "EVALUATION_PASSED: Automatic evaluation passed. {} unique records from {} source records; {} duplicates removed. Split sizes: train {} bytes ({} records), validation {} bytes ({} records), test {} bytes ({} records). {} Review provenance, then choose whether to train. Manifest: {}",
-                                evaluation.records_kept, evaluation.records_seen, evaluation.duplicates_removed,
+                                "{}: Automatic evaluation completed. {} unique records from {} source records; {} duplicates removed. Split sizes: train {} bytes ({} records), validation {} bytes ({} records), test {} bytes ({} records). {} {} Manifest: {}",
+                                outcome, evaluation.records_kept, evaluation.records_seen, evaluation.duplicates_removed,
                                 evaluation.train_bytes, summary.train_records, evaluation.validation_bytes,
                                 summary.validation_records, evaluation.test_bytes, summary.test_records,
-                                warning_text, summary.manifest_path.display()
+                                warning_text, if evaluation.training_compatible { "Review provenance, then choose whether to train." } else { "Training is blocked by current trainer size limits." }, summary.manifest_path.display()
                             )
                         }
                         Err(error) => format!("EVALUATION_FAILED: Preparation completed, but automatic evaluation failed: {error}. Training is blocked until corrected."),
@@ -894,7 +906,7 @@ impl DragonApp {
                 } else {
                     ui.label("Dataset approved for training. Use Start training below when ready.");
                 }
-            } else if status.starts_with("EVALUATION_FAILED:") {
+            } else if status.starts_with("EVALUATION_BLOCKED:") || status.starts_with("EVALUATION_FAILED:") {
                 ui.colored_label(egui::Color32::from_rgb(200, 80, 60), "Training is blocked because automatic evaluation did not pass.");
             }
         }
