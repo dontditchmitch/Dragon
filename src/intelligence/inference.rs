@@ -143,7 +143,8 @@ impl NativeLanguageModel {
         let mut system_tokens: Vec<u32> = system.into_iter().flatten().collect();
         let system_budget = prompt_limit.saturating_sub(base.len());
         if system_tokens.len() > system_budget {
-            system_tokens.drain(..system_tokens.len() - system_budget);
+            // Preserve core personality guidance before optional dialogue examples.
+            system_tokens.truncate(system_budget);
         }
         base.extend(system_tokens);
 

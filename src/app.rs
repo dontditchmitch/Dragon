@@ -334,6 +334,46 @@ impl DragonApp {
 
         ui.heading("Assistant");
         ui.label(format!("Model: {}", self.assistant.model_name()));
+        let profiles = self.assistant.personality_profiles().to_vec();
+        let mut selected_personality = self.assistant.active_personality_id().map(str::to_owned);
+        egui::ComboBox::from_id_source("assistant_personality_profile")
+            .selected_text(self.assistant.active_personality_name().unwrap_or("Dragon default"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut selected_personality, None, "Dragon default");
+                for profile in &profiles {
+                    ui.selectable_value(&mut selected_personality, Some(profile.profile_id.clone()), &profile.name);
+                }
+            });
+        if selected_personality.as_deref() != self.assistant.active_personality_id() {
+            if let Err(error) = self.assistant.set_active_personality(selected_personality.as_deref()) {
+                self.assistant.notice = Some(format!("Could not change personality: {error:#}"));
+            }
+        }
+        if self.assistant.active_personality_id().is_some() {
+            let mut propose = false;
+            let mut approve = false;
+            let mut discard = false;
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Review conversation learning")).clicked() { propose = true; }
+                if let Some(summary) = self.assistant.learning_proposal_summary() {
+                    ui.label(summary);
+                    if ui.button("Approve and save").clicked() { approve = true; }
+                    if ui.button("Discard").clicked() { discard = true; }
+                }
+            });
+            if propose {
+                if let Err(error) = self.assistant.propose_conversation_learning() {
+                    self.assistant.notice = Some(format!("Could not prepare learning proposal: {error:#}"));
+                }
+            }
+            if approve {
+                match self.assistant.approve_conversation_learning() {
+                    Ok(()) => self.assistant.notice = Some("Approved conversation examples were saved to this personality profile. No model retraining was started.".into()),
+                    Err(error) => self.assistant.notice = Some(format!("Could not save personality learning: {error:#}")),
+                }
+            }
+            if discard { self.assistant.discard_learning_proposal(); }
+        }
         ui.separator();
 
         let history_height = (ui.available_height() - 110.0).max(80.0);
@@ -633,7 +673,12 @@ impl DragonApp {
                 if ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked() {
                     match AppPaths::discover() {
                         Ok(paths) => match crate::intelligence::personality_data::save_personality_profiles(&paths.data, &personality_profiles) {
-                            Ok(saved) => self.sft_prepare_status = Some(format!("Added {} character personality profile(s) with conversation learning data. Saved locally under {}.", saved.len(), paths.data.join("personality").join("profiles").display())),
+                            Ok(saved) => {
+                                match self.assistant.reload_personality_profiles(&paths.data) {
+                                    Ok(()) => self.sft_prepare_status = Some(format!("Added {} character personality profile(s). They are now available in the Assistant personality selector. Saved locally under {}.", saved.len(), paths.data.join("personality").join("profiles").display())),
+                                    Err(error) => self.sft_prepare_status = Some(format!("Profiles were saved, but the Assistant could not reload them: {error:#}")),
+                                }
+                            },
                             Err(error) => self.sft_prepare_status = Some(format!("Personality import failed: {error}")),
                         },
                         Err(error) => self.sft_prepare_status = Some(format!("Could not locate Dragon data directory: {error}")),

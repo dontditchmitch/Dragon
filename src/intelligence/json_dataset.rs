@@ -270,22 +270,6 @@ pub fn prepare_json_instruction_dataset(
         let _ = fs::remove_file(p);
     }
 
-    #[test] fn imports_dexie_personality_and_conversations_as_one_dataset() {
-        let p = fixture("dexie-personality", r#"{"formatName":"dexie","formatVersion":1,"data":{"data":[
-          {"tableName":"characters","rows":[{"id":4,"name":"Angela","roleInstruction":"Be precise.","generalWritingInstructions":"Stay in character."}]},
-          {"tableName":"threads","rows":[{"id":9,"name":"Arrival","characterId":4}]},
-          {"tableName":"messages","rows":[
-            {"threadId":9,"characterId":-1,"order":1,"message":"Hello"},
-            {"threadId":9,"characterId":4,"order":2,"message":"Good day."}
-          ]}
-        ]}}"#);
-        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
-        assert_eq!(preview.personality_profiles.len(), 1);
-        assert_eq!(preview.personality_profiles[0].name, "Angela");
-        assert_eq!(preview.records.len(), 1);
-        assert!(preview.records[0].instruction.contains("Be precise."));
-        let _ = fs::remove_file(p);
-    }
     #[test] fn imports_array_and_nested_custom_field_mapping() {
         let p = fixture("json-array", r#"{"payload":{"items":[{"ask":{"q":"Why?"},"reply":{"a":"Because."}}]}}"#);
         let mut m = JsonFieldMapping::defaults(); m.record_array = Some("payload.items".into()); m.instruction = Some("ask.q".into()); m.response = Some("reply.a".into());

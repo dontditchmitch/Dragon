@@ -300,7 +300,7 @@ impl Engine {
     }
     pub fn reload_personality_profiles(&mut self, data_dir: impl AsRef<Path>) -> Result<()> {
         self.personality_data_dir = data_dir.as_ref().to_path_buf();
-        self.personality_profiles = load_personality_profiles(&self.personality_data_dir).map_err(anyhow::anyhow)?;
+        self.personality_profiles = load_personality_profiles(&self.personality_data_dir).map_err(|error| anyhow::anyhow!(error))?;
         if self.active_personality_id.as_ref().is_some_and(|id| !self.personality_profiles.iter().any(|p| &p.profile_id == id)) {
             self.active_personality_id = None;
         }
@@ -384,7 +384,7 @@ impl Engine {
         updated.imported_exchange_count = updated.conversation_examples.len();
         updated.imported_thread_count = updated.conversation_examples.iter()
             .map(|e| e.thread_id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
-        save_personality_profiles(&self.personality_data_dir, &[updated]).map_err(anyhow::anyhow)?;
+        save_personality_profiles(&self.personality_data_dir, &[updated]).map_err(|error| anyhow::anyhow!(error))?;
         let dir = self.personality_data_dir.clone();
         self.reload_personality_profiles(dir)?;
         self.learning_proposal = None;
@@ -443,7 +443,7 @@ impl Assistant {
     pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>, data_dir: impl AsRef<Path>) -> Result<Self> {
         let engine = Engine::start(model)?;
         let personality_data_dir = data_dir.as_ref().to_path_buf();
-        let personality_profiles = load_personality_profiles(&personality_data_dir).map_err(anyhow::anyhow)?;
+        let personality_profiles = load_personality_profiles(&personality_data_dir).map_err(|error| anyhow::anyhow!(error))?;
         let conversation = match database.latest_conversation()? {
             Some(id) => id,
             None => database.create_conversation("Conversation")?,
