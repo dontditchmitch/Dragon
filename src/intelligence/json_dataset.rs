@@ -187,6 +187,7 @@ pub fn prepare_json_instruction_dataset(
     language: &str,
     source: &str,
     license: &str,
+    contains_private_data: bool,
     private_data_authorized: bool,
     mapping: &JsonFieldMapping,
 ) -> Result<super::instruction_dataset::InstructionDatasetSummary, String> {
@@ -209,7 +210,7 @@ pub fn prepare_json_instruction_dataset(
                 source_id: record.source_id.clone(),
                 source: record.source.clone(),
                 license: record.license.clone(),
-                contains_private_data: private_data_authorized,
+                contains_private_data,
             };
             serde_json::to_writer(&mut file, &normalized).map_err(|e| e.to_string())?;
             file.write_all(b"\\n").map_err(|e| e.to_string())?;
