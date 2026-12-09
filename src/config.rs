@@ -58,13 +58,14 @@ impl Settings {
         let file=paths.config.join("dragon.toml");
         if file.exists(){
             let mut settings:Self=toml::from_str(&fs::read_to_string(&file)?).context("invalid config/dragon.toml")?;
-            if settings.update_manifest_url.trim().is_empty() {
+            let needs_builtin_source=settings.update_manifest_url.trim().is_empty();
+            if needs_builtin_source {
                 settings.update_manifest_url=env!("DRAGON_UPDATE_MANIFEST_URL").into();
             }
             if settings.update_public_key_hex.trim().is_empty() {
                 settings.update_public_key_hex=env!("DRAGON_UPDATE_PUBLIC_KEY_HEX").into();
             }
-            if !settings.update_manifest_url.is_empty() && settings.update_channel=="stable" {
+            if needs_builtin_source && !settings.update_manifest_url.is_empty() {
                 settings.auto_update_enabled=true;
             }
             Ok(settings)
