@@ -3,7 +3,7 @@
 //! This module only parses and previews records. It never starts training,
 //! changes model weights, copies the source file, or writes dataset artifacts.
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::Value;\nuse super::personality_data::{import_dexie_export, to_training_examples, PersonalityProfile};
 use std::{fs, path::{Path, PathBuf}};
 
 pub const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
@@ -175,7 +175,7 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     }
     if records.is_empty() { return Err(JsonImportError::Invalid("no usable training records were found".into())); }
     if !warnings.is_empty() { warnings.push("Unmapped records are excluded from this preview; review before approving preparation.".into()); }
-    Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format, records, warnings })
+    Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format, records, warnings, personality_profiles })
 }
 
 
@@ -234,6 +234,23 @@ pub fn prepare_json_instruction_dataset(
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
     fn fixture(name: &str, body: &str) -> PathBuf { let p = std::env::temp_dir().join(format!("dragon-{name}-{}-{}.json", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())); fs::write(&p, body).unwrap(); p }
+    #[test] fn imports_dexie_personality_and_conversations_as_one_dataset() {
+        let p = fixture("dexie-personality", r#"{"formatName":"dexie","formatVersion":1,"data":{"data":[
+          {"tableName":"characters","rows":[{"id":4,"name":"Angela","roleInstruction":"Be precise.","generalWritingInstructions":"Stay in character."}]},
+          {"tableName":"threads","rows":[{"id":9,"name":"Arrival","characterId":4}]},
+          {"tableName":"messages","rows":[
+            {"threadId":9,"characterId":-1,"order":1,"message":"Hello"},
+            {"threadId":9,"characterId":4,"order":2,"message":"Good day."}
+          ]}
+        ]}}"#);
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
+        assert_eq!(preview.personality_profiles.len(), 1);
+        assert_eq!(preview.personality_profiles[0].name, "Angela");
+        assert_eq!(preview.records.len(), 1);
+        assert!(preview.records[0].instruction.contains("Be precise."));
+        let _ = fs::remove_file(p);
+    }
+
     #[test] fn imports_array_and_nested_custom_field_mapping() {
         let p = fixture("json-array", r#"{"payload":{"items":[{"ask":{"q":"Why?"},"reply":{"a":"Because."}}]}}"#);
         let mut m = JsonFieldMapping::defaults(); m.record_array = Some("payload.items".into()); m.instruction = Some("ask.q".into()); m.response = Some("reply.a".into());
