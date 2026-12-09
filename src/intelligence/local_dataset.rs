@@ -275,9 +275,9 @@ pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<Dataset
         }
         split_stats.push((metadata.len(), records));
     }
-    let training_compatible = split_stats[0].0 <= 2 * 1024 * 1024
-        && split_stats[1].0 <= 512 * 1024
-        && split_stats[2].0 <= 512 * 1024;
+    let training_compatible = split_stats[0].0 <= 16 * 1024 * 1024
+        && split_stats[1].0 <= 4 * 1024 * 1024
+        && split_stats[2].0 <= 4 * 1024 * 1024;
     let mut warnings = Vec::new();
     if manifest.records_kept < 100 {
         warnings.push("Small corpus: fewer than 100 unique records may produce weak or unstable training.".to_owned());
@@ -285,11 +285,11 @@ pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<Dataset
     if manifest.records_seen > 0 && manifest.duplicates_removed.saturating_mul(5) > manifest.records_seen {
         warnings.push("More than 20% of non-empty source records were duplicates.".to_owned());
     }
-    if split_stats[0].0 > 2 * 1024 * 1024 {
-        warnings.push("Training split exceeds the current 2 MiB trainer limit; Dragon will reject it until capacity is expanded or the dataset is reduced.".to_owned());
+    if split_stats[0].0 > 16 * 1024 * 1024 {
+        warnings.push("Training split exceeds the current 16 MiB trainer limit; Dragon will reject it until capacity is expanded or the dataset is reduced.".to_owned());
     }
-    if split_stats[1].0 > 512 * 1024 || split_stats[2].0 > 512 * 1024 {
-        warnings.push("Validation or test split exceeds the current 512 KiB evaluation limit; Dragon will reject it until the dataset is reduced.".to_owned());
+    if split_stats[1].0 > 4 * 1024 * 1024 || split_stats[2].0 > 4 * 1024 * 1024 {
+        warnings.push("Validation or test split exceeds the current 4 MiB evaluation limit; Dragon will reject it until the dataset is reduced.".to_owned());
     }
     Ok(DatasetEvaluation {
         records_seen: manifest.records_seen, records_kept: manifest.records_kept,
