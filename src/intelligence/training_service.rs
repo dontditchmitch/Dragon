@@ -26,10 +26,10 @@ use std::{
 const CONTROL_RUNNING: u8 = 0;
 const CONTROL_PAUSED: u8 = 1;
 const CONTROL_STOP: u8 = 2;
-const MAX_TRAIN_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_EVAL_BYTES: u64 = 512 * 1024;
-const MAX_EVAL_TOKENS: u64 = 1_000_000;
-const TOKENIZER_VOCABULARY: usize = 512;
+const MAX_TRAIN_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EVAL_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_EVAL_TOKENS: u64 = 4_000_000;
+const TOKENIZER_VOCABULARY: usize = 1024;
 const TRAINING_SEQUENCE_LENGTH: usize = 64;
 const CHECKPOINT_INTERVAL: u64 = 10;
 const RUN_FORMAT_VERSION: u32 = 1;
@@ -307,10 +307,10 @@ fn train_and_evaluate(
         let model_config = ModelConfig {
             vocab_size: tokenizer.vocabulary_size(),
             context_length: 128,
-            hidden_size: 64,
-            num_layers: 2,
+            hidden_size: 96,
+            num_layers: 3,
             num_attention_heads: 4,
-            intermediate_size: 128,
+            intermediate_size: 192,
         };
         model_config.validate().map_err(|error| error.to_string())?;
         let model = DecoderModel::new(model_config, run_manifest.seed)
@@ -336,10 +336,10 @@ fn train_and_evaluate(
     let model_config = model.config();
     if model_config.vocab_size != tokenizer.vocabulary_size()
         || model_config.context_length != 128
-        || model_config.hidden_size != 64
-        || model_config.num_layers != 2
+        || model_config.hidden_size != 96
+        || model_config.num_layers != 3
         || model_config.num_attention_heads != 4
-        || model_config.intermediate_size != 128
+        || model_config.intermediate_size != 192
     {
         return Err("checkpoint architecture does not match the saved Dragon CPU training profile".into());
     }
