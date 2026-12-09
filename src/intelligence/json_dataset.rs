@@ -147,7 +147,12 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     let bytes = fs::read(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| JsonImportError::Invalid(format!("source is not UTF-8: {e}")))?;
     let mut warnings = Vec::new();
-    let (values, format): (Vec<Value>, String) = if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl")) {
+    let force_jsonl = path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl"));
+    let parsed_document = if force_jsonl { None } else { serde_json::from_str::<Value>(text).ok() };
+    let (values, format): (Vec<Value>, String) = if let Some(root) = parsed_document {
+        check_depth(&root, 0)?;
+        (collect_values(&root, mapping)?.into_iter().cloned().collect(), "JSON".into())
+    } else {
         let mut values = Vec::new();
         for (line_no, line) in text.lines().enumerate() {
             if line.trim().is_empty() { continue; }
@@ -156,11 +161,8 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
             values.push(value);
             if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
         }
+        if !force_jsonl { warnings.push("The file was not a single JSON document; detected newline-delimited JSON by content.".into()); }
         (values, "JSONL".into())
-    } else {
-        let root: Value = serde_json::from_str(text).map_err(|e| JsonImportError::Json(e.to_string()))?;
-        check_depth(&root, 0)?;
-        (collect_values(&root, mapping)?.into_iter().cloned().collect(), "JSON".into())
     };
     if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
     let mut records = Vec::new();
@@ -174,6 +176,58 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     if records.is_empty() { return Err(JsonImportError::Invalid("no usable training records were found".into())); }
     if !warnings.is_empty() { warnings.push("Unmapped records are excluded from this preview; review before approving preparation.".into()); }
     Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format, records, warnings })
+}
+
+
+/// Convert a reviewed JSON/JSONL preview into the existing provenance-aware
+/// instruction dataset pipeline. The temporary normalized JSONL is deleted
+/// whether preparation succeeds or fails; the original source is never changed.
+pub fn prepare_json_instruction_dataset(
+    input: impl AsRef<Path>,
+    output_dir: impl AsRef<Path>,
+    dataset_name: &str,
+    language: &str,
+    source: &str,
+    license: &str,
+    contains_private_data: bool,
+    private_data_authorized: bool,
+    mapping: &JsonFieldMapping,
+) -> Result<super::instruction_dataset::InstructionDatasetSummary, String> {
+    use super::instruction_dataset::{prepare_instruction_dataset, InstructionDatasetRequest, InstructionExample};
+    if source.trim().is_empty() || license.trim().is_empty() {
+        return Err("JSON training requires an explicit source name and license/terms".into());
+    }
+    let preview = preview_json_dataset(input.as_ref(), mapping, source, license).map_err(|e| e.to_string())?;
+    if preview.records.iter().any(|r| r.license.trim().is_empty() || r.source.trim().is_empty()) {
+        return Err("every imported record must have source and license provenance".into());
+    }
+    let temp = std::env::temp_dir().join(format!("dragon-json-normalized-{}.jsonl", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<super::instruction_dataset::InstructionDatasetSummary, String> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        for record in &preview.records {
+            let normalized = InstructionExample {
+                instruction: record.instruction.clone(),
+                response: record.response.clone(),
+                source_id: record.source_id.clone(),
+                source: record.source.clone(),
+                license: record.license.clone(),
+                contains_private_data,
+            };
+            serde_json::to_writer(&mut file, &normalized).map_err(|e| e.to_string())?;
+            file.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        prepare_instruction_dataset(&InstructionDatasetRequest {
+            input_jsonl: temp.clone(),
+            output_dir: output_dir.as_ref().to_path_buf(),
+            dataset_name: dataset_name.to_owned(),
+            language: language.to_owned(),
+            private_data_authorized,
+        })
+    })();
+    let _ = fs::remove_file(&temp);
+    result
 }
 
 #[cfg(test)] mod tests {
@@ -191,6 +245,33 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "unknown").unwrap();
         assert_eq!(preview.records.len(), 1); assert_eq!(preview.records[0].kind, JsonDatasetKind::Conversation); let _=fs::remove_file(p);
     }
+    #[test] fn prepares_json_into_existing_provenance_aware_sft_splits() {
+        let root = std::env::temp_dir().join(format!("dragon-json-sft-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("examples.json");
+        let values: Vec<Value> = (0..120).map(|i| serde_json::json!({
+            "instruction": format!("Question {i}"), "response": format!("Answer {i}"),
+            "source_id": format!("document-{i}"), "source": "fixture"
+        })).collect();
+        fs::write(&input, serde_json::to_vec(&values).unwrap()).unwrap();
+        let original = fs::read(&input).unwrap();
+        let output = root.join("prepared");
+        let summary = prepare_json_instruction_dataset(&input, &output, "fixture", "en", "fixture", "CC0", false, false, &JsonFieldMapping::defaults()).unwrap();
+        assert_eq!(summary.records_total, 120);
+        assert_eq!(fs::read(&input).unwrap(), original);
+        assert!(output.join("train.jsonl").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test] fn detects_jsonl_content_even_when_extension_is_json() {
+        let p = fixture("jsonl-content", "{\"instruction\":\"Q1\",\"response\":\"A1\"}\n{\"instruction\":\"Q2\",\"response\":\"A2\"}");
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
+        assert_eq!(preview.format, "JSONL");
+        assert_eq!(preview.records.len(), 2);
+        assert!(preview.warnings.iter().any(|w| w.contains("detected newline-delimited")));
+        let _ = fs::remove_file(p);
+    }
+
     #[test] fn rejects_deeply_nested_json() {
         let p = fixture("json-depth", &format!("{}0{}", "[".repeat(MAX_JSON_DEPTH+2), "]".repeat(MAX_JSON_DEPTH+2)));
         assert!(preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "unknown").is_err()); let _=fs::remove_file(p);

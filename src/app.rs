@@ -3,7 +3,7 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
-    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, prepare_instruction_dataset, InstructionDatasetRequest},
+    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, JsonFieldMapping, JsonDatasetPreview, preview_json_dataset},
     intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
     intelligence::{InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig, promote_instruction_candidate},
 };
@@ -58,6 +58,11 @@ pub struct DragonApp {
     sft_validation_loss: Option<f32>,
     sft_test_loss: Option<f32>,
     sft_input_jsonl: String,
+    sft_json_source: String,
+    sft_json_license: String,
+    sft_json_mapping: JsonFieldMapping,
+    sft_json_preview_job: Option<std::sync::mpsc::Receiver<Result<JsonDatasetPreview, String>>>,
+    sft_json_preview: Option<JsonDatasetPreview>,
     sft_dataset_name: String,
     sft_language: String,
     sft_output_dir: String,
@@ -101,7 +106,9 @@ impl DragonApp {
             sft_steps: "200".into(), sft_resume_run: String::new(), sft_job: None,
             sft_candidate: None, sft_status: "No SFT run started".into(),
             sft_progress: None, sft_validation_loss: None, sft_test_loss: None,
-            sft_input_jsonl: String::new(), sft_dataset_name: "Dragon instruction corpus".into(),
+            sft_input_jsonl: String::new(), sft_json_source: String::new(), sft_json_license: String::new(),
+            sft_json_mapping: JsonFieldMapping::defaults(), sft_json_preview_job: None, sft_json_preview: None,
+            sft_dataset_name: "Dragon instruction corpus".into(),
             sft_language: "en".into(), sft_output_dir: String::new(),
             sft_contains_private: false, sft_private_authorized: false,
             sft_prepare_job: None, sft_prepare_status: None, sft_training_approved: false,
@@ -477,6 +484,13 @@ impl DragonApp {
     }
 
     fn poll_sft_dataset(&mut self) {
+        let preview_result = self.sft_json_preview_job.as_ref().map(|receiver| receiver.try_recv());
+        match preview_result {
+            Some(Ok(Ok(preview))) => { self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
+            Some(Ok(Err(error))) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("JSON preview failed: {error}")); self.sft_json_preview_job = None; }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => { self.sft_prepare_status = Some("JSON preview worker exited unexpectedly.".into()); self.sft_json_preview_job = None; }
+        }
         let Some(receiver) = &self.sft_prepare_job else { return };
         match receiver.try_recv() {
             Ok(status) => {
@@ -540,9 +554,64 @@ impl DragonApp {
         ui.separator();
         ui.heading("3. Supervised instruction fine-tuning");
         ui.label("Fine-tune an evaluated Dragon pretraining candidate with curated instruction/response examples. Prompt tokens are context only; loss is applied to response tokens.");
-        ui.label("Prepare a curated JSONL instruction/response file. Each record needs instruction, response, source_id, source, and license fields.");
-        ui.label("Input JSONL path:");
-        ui.text_edit_singleline(&mut self.sft_input_jsonl);
+        ui.label("Import structured JSON or JSONL. Dragon previews records, maps them to supervised examples, then prepares source-isolated splits. Nothing trains until you approve the prepared dataset.");
+        ui.label("Input JSON / JSONL path:");
+        if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+        ui.horizontal(|ui| {
+            ui.label("Default source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+            ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+        });
+        let mut mapping_changed = false;
+        ui.collapsing("JSON field mapping (dotted paths supported)", |ui| {
+            let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
+                let mut changed = false;
+                ui.horizontal(|ui| { ui.label(label); changed = ui.text_edit_singleline(value.get_or_insert_with(String::new)).changed(); });
+                changed
+            };
+            mapping_changed |= field(ui, "Record array path", &mut self.sft_json_mapping.record_array);
+            mapping_changed |= field(ui, "Source ID", &mut self.sft_json_mapping.source_id);
+            mapping_changed |= field(ui, "Source", &mut self.sft_json_mapping.source);
+            mapping_changed |= field(ui, "License", &mut self.sft_json_mapping.license);
+            mapping_changed |= field(ui, "Instruction", &mut self.sft_json_mapping.instruction);
+            mapping_changed |= field(ui, "Response", &mut self.sft_json_mapping.response);
+            mapping_changed |= field(ui, "Question", &mut self.sft_json_mapping.question);
+            mapping_changed |= field(ui, "Answer", &mut self.sft_json_mapping.answer);
+            mapping_changed |= field(ui, "Conversation messages", &mut self.sft_json_mapping.messages);
+            mapping_changed |= field(ui, "Message role", &mut self.sft_json_mapping.role);
+            mapping_changed |= field(ui, "Message content", &mut self.sft_json_mapping.content);
+            ui.label("Leave default fields unchanged for standard instruction/response or chat-message JSON.");
+        });
+        if mapping_changed { self.sft_json_preview = None; self.sft_training_approved = false; }
+        let preview_enabled = self.sft_json_preview_job.is_none() && self.sft_prepare_job.is_none()
+            && !self.sft_input_jsonl.trim().is_empty() && !self.sft_json_source.trim().is_empty()
+            && !self.sft_json_license.trim().is_empty();
+        if ui.add_enabled(preview_enabled, egui::Button::new("Preview JSON records")).clicked() {
+            let path: std::path::PathBuf = self.sft_input_jsonl.trim().into();
+            let mapping = self.sft_json_mapping.clone();
+            let source = self.sft_json_source.clone();
+            let license = self.sft_json_license.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("dragon-json-preview".into()).spawn(move || {
+                let result = preview_json_dataset(path, &mapping, &source, &license).map_err(|e| e.to_string());
+                let _ = sender.send(result);
+            });
+            match spawned {
+                Ok(_) => { self.sft_json_preview_job = Some(receiver); self.sft_json_preview = None; self.sft_prepare_status = Some("Previewing structured JSON in the background…".into()); }
+                Err(error) => self.sft_prepare_status = Some(format!("Could not start JSON preview: {error}")),
+            }
+        }
+        if let Some(preview) = &self.sft_json_preview {
+            ui.group(|ui| {
+                ui.strong(format!("{} preview: {} usable examples", preview.format, preview.records.len()));
+                for warning in preview.warnings.iter().take(5) { ui.colored_label(egui::Color32::YELLOW, warning); }
+                for (index, record) in preview.records.iter().take(3).enumerate() {
+                    ui.label(format!("Example {} — {:?}", index + 1, record.kind));
+                    ui.label(format!("Input: {}", record.instruction.chars().take(180).collect::<String>()));
+                    ui.label(format!("Target: {}", record.response.chars().take(180).collect::<String>()));
+                }
+                if preview.records.len() > 3 { ui.label(format!("…and {} more examples", preview.records.len() - 3)); }
+            });
+        }
         ui.horizontal(|ui| {
             ui.label("Dataset name"); ui.text_edit_singleline(&mut self.sft_dataset_name);
             ui.label("Language (optional)"); ui.text_edit_singleline(&mut self.sft_language);
@@ -558,18 +627,25 @@ impl DragonApp {
             && !self.sft_dataset_name.trim().is_empty()
             && !self.sft_language.trim().is_empty()
             && !self.sft_output_dir.trim().is_empty()
+            && !self.sft_json_source.trim().is_empty() && !self.sft_json_license.trim().is_empty()
+            && self.sft_json_preview.is_some()
             && (!self.sft_contains_private || self.sft_private_authorized);
         if ui.add_enabled(can_prepare_sft, egui::Button::new("Prepare instruction splits")).clicked() {
-            let request = InstructionDatasetRequest {
-                input_jsonl: self.sft_input_jsonl.trim().into(),
-                output_dir: self.sft_output_dir.trim().into(),
-                dataset_name: self.sft_dataset_name.clone(),
-                language: self.sft_language.clone(),
-                private_data_authorized: self.sft_private_authorized,
-            };
+            let input_path: std::path::PathBuf = self.sft_input_jsonl.trim().into();
+            let output_dir: std::path::PathBuf = self.sft_output_dir.trim().into();
+            let dataset_name = self.sft_dataset_name.clone();
+            let language = self.sft_language.clone();
+            let source = self.sft_json_source.clone();
+            let license = self.sft_json_license.clone();
+            let mapping = self.sft_json_mapping.clone();
+            let contains_private = self.sft_contains_private;
+            let private_authorized = self.sft_private_authorized;
             let (sender, receiver) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new().name("dragon-sft-dataset-prepare".into()).spawn(move || {
-                let message = match prepare_instruction_dataset(&request) {
+                let message = match crate::intelligence::json_dataset::prepare_json_instruction_dataset(
+                    &input_path, &output_dir, &dataset_name, &language, &source, &license,
+                    contains_private, private_authorized, &mapping,
+                ) {
                     Ok(summary) => format!("Prepared {} examples (train {}, validation {}, test {}). Manifest: {}",
                         summary.records_total, summary.records_train, summary.records_validation,
                         summary.records_test, summary.manifest_path.display()),
@@ -1176,7 +1252,7 @@ impl eframe::App for DragonApp {
         self.poll_sft_dataset();
         self.poll_dataset_job();
         if self.dataset_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
-        if self.training_job.is_some() || self.sft_job.is_some() || self.sft_prepare_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
+        if self.training_job.is_some() || self.sft_job.is_some() || self.sft_prepare_job.is_some() || self.sft_json_preview_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
         // egui only redraws on input; without this, peer counts, discovery status
