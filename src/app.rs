@@ -882,9 +882,9 @@ impl DragonApp {
             ui.group(|ui| {
                 ui.heading("Character personality data detected");
                 for profile in &personality_profiles {
-                    ui.label(format!("{} — {} conversation(s), {} dialogue examples", profile.name, profile.imported_thread_count, profile.imported_exchange_count));
+                    ui.label(format!("{} — {} conversation(s), {} dialogue examples, {} lore entries", profile.name, profile.imported_thread_count, profile.imported_exchange_count, profile.lore_entries.len()));
                 }
-                ui.label("Character identity, explicit traits, writing style, and conversation examples are organized together in Personality. Approved examples can also enter supervised training; model weights change only after you approve training and later promote an evaluated candidate.");
+                ui.label("Character identity, writing style, complete conversations, and linked lorebook text are organized together in Personality. Lore is retained as reference knowledge, not training data. Approved dialogue examples can separately enter supervised training; model weights change only after training and promotion of an evaluated candidate.");
                 if ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked() {
                     match AppPaths::discover() {
                         Ok(paths) => match crate::intelligence::personality_data::save_personality_profiles(&paths.data, &personality_profiles) {

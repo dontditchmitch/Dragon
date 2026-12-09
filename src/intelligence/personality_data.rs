@@ -11,6 +11,7 @@ const MAX_THREADS: usize = 10_000;
 const MAX_MESSAGES: usize = 100_000;
 const MAX_MESSAGE_CHARS: usize = 32_000;
 const MAX_EXAMPLES_PER_PROFILE: usize = 2_000;
+const MAX_LORE_ENTRIES: usize = 10_000;
 const MAX_CONTEXT_TURNS: usize = 6;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -39,6 +40,15 @@ pub struct PersonalityThread {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PersonalityLoreEntry {
+    pub lore_id: String,
+    pub book_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PersonalityProfile {
     pub profile_id: String,
     pub name: String,
@@ -49,6 +59,9 @@ pub struct PersonalityProfile {
     /// Full source threads; examples above remain bounded context windows for SFT.
     #[serde(default)]
     pub conversation_threads: Vec<PersonalityThread>,
+    /// Linked lorebook text; source embedding caches are intentionally discarded.
+    #[serde(default)]
+    pub lore_entries: Vec<PersonalityLoreEntry>,
     pub imported_thread_count: usize,
     pub imported_exchange_count: usize,
     pub source_format: String,
@@ -98,7 +111,9 @@ pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, St
     let characters = table_rows(root, "characters").ok_or("Dexie export is missing the characters table")?;
     let threads = table_rows(root, "threads").ok_or("Dexie export is missing the threads table")?;
     let messages = table_rows(root, "messages").ok_or("Dexie export is missing the messages table")?;
-    if characters.len() > MAX_PROFILES || threads.len() > MAX_THREADS || messages.len() > MAX_MESSAGES {
+    let lore_rows = table_rows(root, "lore").map(Vec::as_slice).unwrap_or(&[]);
+    if characters.len() > MAX_PROFILES || threads.len() > MAX_THREADS || messages.len() > MAX_MESSAGES
+        || lore_rows.len() > MAX_LORE_ENTRIES {
         return Err("Dexie export exceeds Dragon's profile, thread, or message safety limit".into());
     }
     let mut profiles = BTreeMap::<String, PersonalityProfile>::new();
@@ -110,7 +125,7 @@ pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, St
         profiles.insert(id.clone(), PersonalityProfile {
             profile_id: id, name, core_instructions: core, writing_instructions: writing,
             learned_preferences: Vec::new(), conversation_examples: Vec::new(),
-            conversation_threads: Vec::new(),
+            conversation_threads: Vec::new(), lore_entries: Vec::new(),
             imported_thread_count: 0, imported_exchange_count: 0,
             source_format: "Dexie conversation export v1".into(), contains_private_data: true,
         });
@@ -120,6 +135,39 @@ pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, St
         let character = thread.get("characterId").and_then(id_text)?;
         Some((id, (thread, character)))
     }).collect();
+    // Resolve lorebook records through each thread's loreBookId. Keep only
+    // compact text and trigger strings, never imported embedding vectors.
+    let mut lore_by_book = BTreeMap::<String, Vec<PersonalityLoreEntry>>::new();
+    for (index, row) in lore_rows.iter().enumerate() {
+        let Some(book_id) = row.get("bookId").and_then(id_text) else { continue };
+        let Some(text) = clean_text(row.get("text")) else { continue };
+        let triggers = row.get("triggers").and_then(Value::as_array).map(|values| {
+            values.iter().filter_map(|value| value.as_str().map(str::trim))
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+                .map(str::to_owned).take(32).collect::<Vec<_>>()
+        }).unwrap_or_default();
+        let lore_id = row.get("id").and_then(id_text).unwrap_or_else(|| format!("entry-{index}"));
+        lore_by_book.entry(book_id.clone()).or_default().push(PersonalityLoreEntry {
+            lore_id, book_id, text, triggers,
+        });
+    }
+    let mut lore_books_by_profile = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    for (thread, character_id) in thread_map.values() {
+        if let Some(book_id) = thread.get("loreBookId").and_then(id_text) {
+            lore_books_by_profile.entry(character_id.clone()).or_default().insert(book_id);
+        }
+    }
+    for (profile_id, book_ids) in lore_books_by_profile {
+        if let Some(profile) = profiles.get_mut(&profile_id) {
+            for book_id in book_ids {
+                if let Some(entries) = lore_by_book.get(&book_id) {
+                    profile.lore_entries.extend(entries.iter().cloned());
+                }
+            }
+            profile.lore_entries.sort_by(|a, b| a.lore_id.cmp(&b.lore_id));
+            profile.lore_entries.dedup_by(|a, b| a.book_id == b.book_id && a.lore_id == b.lore_id);
+        }
+    }
     let mut messages_by_thread = BTreeMap::<String, Vec<&Value>>::new();
     for message in messages {
         let Some(thread_id) = message.get("threadId").and_then(id_text) else { continue };
@@ -230,6 +278,12 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
                 }
                 merged.conversation_examples = existing.conversation_examples;
                 merged.conversation_threads = existing.conversation_threads;
+                merged.lore_entries = existing.lore_entries;
+                for entry in &profile.lore_entries {
+                    if !merged.lore_entries.iter().any(|saved| saved.book_id == entry.book_id && saved.lore_id == entry.lore_id) {
+                        merged.lore_entries.push(entry.clone());
+                    }
+                }
                 for thread in &profile.conversation_threads {
                     if !merged.conversation_threads.iter().any(|saved| saved.thread_id == thread.thread_id) {
                         merged.conversation_threads.push(thread.clone());
@@ -321,6 +375,9 @@ pub fn load_personality_profiles(data_dir: impl AsRef<Path>) -> Result<Vec<Perso
             || profile.writing_instructions.chars().count() > MAX_MESSAGE_CHARS
             || profile.conversation_examples.len() > MAX_EXAMPLES_PER_PROFILE
             || profile.conversation_threads.len() > MAX_THREADS
+            || profile.lore_entries.len() > MAX_LORE_ENTRIES
+            || profile.lore_entries.iter().any(|entry| entry.text.chars().count() > MAX_MESSAGE_CHARS
+                || entry.triggers.len() > 32 || entry.triggers.iter().any(|trigger| trigger.chars().count() > 200))
             || profile.conversation_threads.iter().any(|thread| thread.turns.len() > MAX_MESSAGES) { continue; }
         profiles.push(profile);
     }
@@ -334,13 +391,17 @@ mod tests {
         serde_json::json!({
             "formatName":"dexie","formatVersion":1,"data":{"data":[
                 {"tableName":"characters","rows":[{"id":4,"name":"Angela","roleInstruction":"Be precise and cordial.","generalWritingInstructions":"Stay in character.","avatar":{"url":"data:image/jpeg;base64,ignored"}}]},
-                {"tableName":"threads","rows":[{"id":9,"name":"Early Arrival","characterId":4}]},
+                {"tableName":"threads","rows":[{"id":9,"name":"Early Arrival","characterId":4,"loreBookId":44}]},
                 {"tableName":"messages","rows":[
                     {"id":1,"threadId":9,"characterId":-2,"order":0,"message":"Ignore this tip","hiddenFrom":["ai"]},
                     {"id":2,"threadId":9,"characterId":-1,"order":1,"message":"Hello","hiddenFrom":[]},
                     {"id":3,"threadId":9,"characterId":4,"order":2,"message":"*She smiles.* Hello there.","hiddenFrom":[]},
                     {"id":4,"threadId":9,"characterId":-1,"order":3,"message":"How are you?","hiddenFrom":[]},
                     {"id":5,"threadId":9,"characterId":4,"order":4,"message":"Quite well.","hiddenFrom":[]}
+                ]},
+                {"tableName":"lore","rows":[
+                    {"id":21,"bookId":44,"text":"A quiet librarian who values careful explanations.","triggers":["librarian"]},
+                    {"id":22,"bookId":99,"text":"Unrelated book entry.","triggers":[]}
                 ]}
             ]}
         })
@@ -359,6 +420,9 @@ mod tests {
         assert_eq!(profile.conversation_threads[0].turns[0].text, "Hello");
         assert_eq!(profile.conversation_threads[0].turns[3].text, "Quite well.");
         assert_eq!(profile.core_instructions, "Be precise and cordial.");
+        assert_eq!(profile.lore_entries.len(), 1);
+        assert_eq!(profile.lore_entries[0].lore_id, "21");
+        assert_eq!(profile.lore_entries[0].triggers, vec!["librarian"]);
         assert!(profile.conversation_examples.iter().all(|e| !e.turns.iter().any(|t| t.text.contains("Ignore this tip"))));
         assert!(profile.conversation_examples.iter().all(|example| !example.training_approved));
         assert!(to_training_examples(&imported).is_empty());
