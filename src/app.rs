@@ -239,7 +239,7 @@ impl DragonApp {
         ui.heading("Main Body Updates");
         ui.label(format!("Update target: {} ({})", self.identity.hostname, self.identity.instance_id));
         ui.label("This operation updates only the current Main Body executable. It does not distribute packages to connected instances.");
-        ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+        ui.label(format!("Installed version: {}", env!("DRAGON_BUILD_VERSION")));
         ui.label(format!("Update channel: {}", self.settings.update_channel));
         ui.add_space(8.0);
 
@@ -248,7 +248,7 @@ impl DragonApp {
                 ui.label("Automatic background checks are disabled. You can still check manually.");
             }
             UpdateStatus::NotConfigured => {
-                ui.label("Update source not configured. Add a trusted HTTPS manifest URL and Ed25519 public key in config/dragon.toml.");
+                ui.label("Update trust key is not configured in this build. Complete the one-time GitHub signing setup, then install the next packaged build.");
             }
             UpdateStatus::Checking => {
                 ui.label("Checking the signed release manifest…");
@@ -316,7 +316,7 @@ impl DragonApp {
 
         ui.add_space(12.0);
         ui.heading("How delivery works");
-        ui.label("The Main Body checks signed GitHub release metadata at startup and every six hours when automatic checks are enabled.");
+        ui.label("Dragon checks the latest signed package published from the main branch at startup and every six hours. It downloads a prebuilt executable; source code is never downloaded or compiled on this computer.");
         ui.label("A compatible update is downloaded only after you approve Download, verify & restart. The package is signature/hash-checked, a recovery backup is created, and the independent updater replaces this Main Body executable after Dragon exits.");
         ui.label("The previous executable is retained for rollback if the new build fails its startup health check. Connected instances are left untouched.");
         ui.add_space(8.0);
