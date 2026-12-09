@@ -463,6 +463,40 @@ impl Assistant {
         Some(preview)
     }
 
+    /// Save a user-approved correction as a personality example. This enriches
+    /// prompt-time learning immediately but never changes model weights.
+    pub fn add_response_correction(&mut self, user_message: &str, corrected_response: &str) -> Result<()> {
+        let user_message = user_message.trim();
+        let corrected_response = corrected_response.trim();
+        anyhow::ensure!(!user_message.is_empty(), "there is no user message to correct");
+        anyhow::ensure!(!corrected_response.is_empty(), "enter the corrected response");
+        anyhow::ensure!(user_message.chars().count() <= 8_000, "the source message is too long");
+        anyhow::ensure!(corrected_response.chars().count() <= 8_000, "the corrected response is too long");
+        let id = self.active_personality_id.clone()
+            .ok_or_else(|| anyhow::anyhow!("select a personality before saving a correction"))?;
+        let mut updated = self.personality_profiles.iter().find(|p| p.profile_id == id).cloned()
+            .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
+        let example = PersonalityExample {
+            thread_id: format!("correction-{}", Uuid::new_v4()),
+            thread_name: "User-approved response correction".into(),
+            turns: vec![
+                PersonalityTurn { speaker: "user".into(), text: user_message.to_owned() },
+                PersonalityTurn { speaker: "character".into(), text: corrected_response.to_owned() },
+            ],
+        };
+        anyhow::ensure!(updated.conversation_examples.len() < 2_000,
+            "this personality has reached its 2,000-example limit");
+        updated.conversation_examples.push(example);
+        updated.imported_exchange_count = updated.conversation_examples.len();
+        updated.imported_thread_count = updated.conversation_examples.iter()
+            .map(|e| e.thread_id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+        save_personality_profiles(&self.personality_data_dir, &[updated])
+            .map_err(|error| anyhow::anyhow!(error))?;
+        let dir = self.personality_data_dir.clone();
+        self.reload_personality_profiles(dir)?;
+        Ok(())
+    }
+
     pub fn add_learned_preference(&mut self, preference: &str) -> Result<()> {
         let preference = preference.trim();
         anyhow::ensure!(!preference.is_empty(), "enter a preference before saving");
