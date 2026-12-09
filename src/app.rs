@@ -465,11 +465,16 @@ impl DragonApp {
                             self.assistant.notice = Some(format!("Could not update training approval: {error:#}"));
                         }
                     }
+                    let distinct_threads = profile.conversation_examples.iter()
+                        .filter(|example| example.training_approved)
+                        .map(|example| example.thread_id.as_str())
+                        .collect::<std::collections::BTreeSet<_>>().len();
+                    ui.label(format!("{} distinct approved conversation source(s). SFT requires at least 3 independent sources for train/validation/test isolation.", distinct_threads));
                     ui.label("Approval only selects examples for dataset preparation. It does not change Dragon's model weights.");
                     if ui.button("Export approved examples to SFT").clicked() {
                         match AppPaths::discover() {
                             Ok(paths) => {
-                                let output = paths.data.join("datasets").join(format!("personality-{}-approved.jsonl", profile.profile_id));
+                                let output = paths.data.join("datasets").join(format!("personality-approved-{}.jsonl", uuid::Uuid::new_v4()));
                                 match self.assistant.export_approved_personality_examples(&output) {
                                     Ok(count) => {
                                         self.sft_input_jsonl = output.display().to_string();
