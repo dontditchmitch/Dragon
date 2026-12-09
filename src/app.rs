@@ -569,6 +569,9 @@ impl DragonApp {
                 changed
             };
             mapping_changed |= field(ui, "Record array path", &mut self.sft_json_mapping.record_array);
+            mapping_changed |= field(ui, "Source ID", &mut self.sft_json_mapping.source_id);
+            mapping_changed |= field(ui, "Source", &mut self.sft_json_mapping.source);
+            mapping_changed |= field(ui, "License", &mut self.sft_json_mapping.license);
             mapping_changed |= field(ui, "Instruction", &mut self.sft_json_mapping.instruction);
             mapping_changed |= field(ui, "Response", &mut self.sft_json_mapping.response);
             mapping_changed |= field(ui, "Question", &mut self.sft_json_mapping.question);
