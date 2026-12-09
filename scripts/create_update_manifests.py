@@ -85,8 +85,8 @@ def main() -> int:
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     args = parser.parse_args()
 
-    if args.tag != f"v{args.version}":
-        parser.error(f"release tag {args.tag!r} must match Cargo version v{args.version}")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.tag):
+        parser.error("release tag must contain only safe Git ref characters")
     try:
         validate_version_policy(args.version, args.minimum_supported_version)
     except ValueError as error:
