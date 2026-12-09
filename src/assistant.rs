@@ -4,7 +4,7 @@
 //! No language model is bundled. When no promoted model is installed (or it
 //! fails to load) the backend is [`NoModel`], which reports that plainly instead
 //! of pretending to answer. Dragon's native engine implements [`LanguageModel`].
-use crate::{memory::Database, intelligence::personality_data::{load_personality_profiles, save_personality_profiles, PersonalityExample, PersonalityProfile, PersonalityTurn}};
+use crate::{memory::Database, intelligence::personality_data::{load_personality_profiles, replace_personality_profile, save_personality_profiles, PersonalityExample, PersonalityProfile, PersonalityTurn}};
 use anyhow::{bail, Context, Result};
 use std::{
     sync::{
@@ -474,9 +474,8 @@ impl Assistant {
         }
         anyhow::ensure!(updated.learned_preferences.len() < 100, "this profile has reached its 100-preference limit");
         updated.learned_preferences.push(preference.to_owned());
-        save_personality_profiles(&self.personality_data_dir, &[updated]).map_err(|error| anyhow::anyhow!(error))?;
-        let dir = self.personality_data_dir.clone();
-        self.reload_personality_profiles(dir)?;
+        save_personality_profiles(&self.personality_data_dir, &[updated.clone()]).map_err(|error| anyhow::anyhow!(error))?;
+        if let Some(current) = self.personality_profiles.iter_mut().find(|p| p.profile_id == id) { *current = updated; }
         Ok(())
     }
 
@@ -486,9 +485,8 @@ impl Assistant {
             .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
         anyhow::ensure!(index < updated.learned_preferences.len(), "preference index is out of range");
         updated.learned_preferences.remove(index);
-        save_personality_profiles(&self.personality_data_dir, &[updated]).map_err(|error| anyhow::anyhow!(error))?;
-        let dir = self.personality_data_dir.clone();
-        self.reload_personality_profiles(dir)?;
+        replace_personality_profile(&self.personality_data_dir, &updated).map_err(|error| anyhow::anyhow!(error))?;
+        if let Some(current) = self.personality_profiles.iter_mut().find(|p| p.profile_id == id) { *current = updated; }
         Ok(())
     }
 
@@ -893,12 +891,12 @@ mod tests {
         assert!(assistant.learning_proposal_summary().is_some());
         assert!(assistant.learning_proposal_preview().unwrap().contains("How are you?"));
 
+        assistant.approve_conversation_learning().unwrap();
         assistant.add_learned_preference("Keep replies concise.").unwrap();
         assert!(assistant.personality_profiles()[0].learned_preferences.iter().any(|p| p == "Keep replies concise."));
         assert!(assistant.add_learned_preference(" keep replies concise. ").is_err());
         assistant.remove_learned_preference(1).unwrap();
         assert!(!assistant.personality_profiles()[0].learned_preferences.iter().any(|p| p == "Keep replies concise."));
-        assistant.approve_conversation_learning().unwrap();
         let saved = load_personality_profiles(&data_dir).unwrap();
         assert_eq!(saved[0].conversation_examples.len(), 2);
         assert_eq!(saved[0].conversation_examples[1].thread_name, "Reviewed Dragon conversation");

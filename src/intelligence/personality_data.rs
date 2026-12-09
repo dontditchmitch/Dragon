@@ -238,6 +238,32 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
     Ok(saved)
 }
 
+
+/// Replace one explicitly edited personality profile without import-time merge semantics.
+pub fn replace_personality_profile(data_dir: impl AsRef<Path>, profile: &PersonalityProfile) -> Result<PathBuf, String> {
+    let root = data_dir.as_ref().join("personality").join("profiles");
+    fs::create_dir_all(&root).map_err(|e| format!("could not create personality profile directory: {e}"))?;
+    let path = root.join(format!("{}-{}.json", slug(&profile.name), slug(&profile.profile_id)));
+    let temp = root.join(format!(".{}.{}.tmp", slug(&profile.profile_id), uuid::Uuid::new_v4()));
+    let backup = root.join(format!(".{}.{}.bak", slug(&profile.profile_id), uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec_pretty(profile).map_err(|e| e.to_string())?;
+    fs::write(&temp, bytes).map_err(|e| format!("could not write personality profile: {e}"))?;
+    let had_existing = path.exists();
+    if had_existing {
+        if let Err(error) = fs::rename(&path, &backup) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("could not stage existing personality profile: {error}"));
+        }
+    }
+    if let Err(error) = fs::rename(&temp, &path) {
+        if had_existing { let _ = fs::rename(&backup, &path); }
+        let _ = fs::remove_file(&temp);
+        return Err(format!("could not finalize personality profile: {error}"));
+    }
+    if had_existing { let _ = fs::remove_file(&backup); }
+    Ok(path)
+}
+
 /// Load locally approved personality profiles. Invalid or oversized files are skipped
 /// so a damaged profile cannot prevent Dragon from starting.
 pub fn load_personality_profiles(data_dir: impl AsRef<Path>) -> Result<Vec<PersonalityProfile>, String> {
