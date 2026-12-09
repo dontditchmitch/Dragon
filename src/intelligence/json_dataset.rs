@@ -154,7 +154,7 @@ fn preview_text_conversation(
                 let label = line[..colon].trim();
                 let content = line[colon + 1..].trim();
                 if !label.is_empty() && label.chars().count() <= 48 && !content.is_empty()
-                    && !label.contains(['/', '\\']) {
+                    && !label.contains('/') && !label.contains('\\') {
                     Some((label.to_owned(), content.to_owned()))
                 } else { None }
             })
@@ -207,7 +207,7 @@ fn preview_text_conversation(
         dialogue_turns.push((role.clone(), content.clone()));
         if role == "character" && dialogue_turns.iter().rev().nth(1).is_some_and(|(r, _)| r == "user") {
             let start = dialogue_turns.len().saturating_sub(7);
-            let history = dialogue_turns[start..].iter().map(|(r, t)| format!("{r}: {t}")).collect::<Vec<_>>().join("\n");
+            let history = dialogue_turns[start..dialogue_turns.len() - 1].iter().map(|(r, t)| format!("{r}: {t}")).collect::<Vec<_>>().join("\n");
             let instruction = format!("Respond as {}.\n{}{}\n\nConversation:\n{}",
                 character_name,
                 if core_traits.is_empty() { String::new() } else { format!("Personality and character traits: {}\n", core_traits.join("; ")) },
@@ -234,7 +234,7 @@ fn preview_text_conversation(
         return Err(JsonImportError::Invalid("speaker labels were detected, but no user-to-character response pairs could be formed".into()));
     }
     let profile = PersonalityProfile {
-        profile_id: slug_text(&format!("{}-{}", character_name, path.display())),
+        profile_id: slug_text(&format!("{}-{}", character_name, path.file_stem().and_then(|v| v.to_str()).unwrap_or("conversation"))),
         name: character_name,
         core_instructions: core_traits.join("\n"),
         writing_instructions: writing_traits.join("\n"),
