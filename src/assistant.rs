@@ -400,7 +400,7 @@ impl Assistant {
                 let speaker = if turn.speaker == "user" { "User" } else { "Character" };
                 format!("{speaker}: {}", turn.text)
             }).collect::<Vec<_>>().join("\n");
-            let instruction = format!("You are speaking as {}. Follow these character instructions.\\n{}\\n{}\\n\\nConversation:\\n{}\\n\\nRespond as {}.", profile.name, profile.core_instructions, profile.writing_instructions, dialogue, profile.name);
+            let instruction = format!("You are speaking as {}. Follow these character instructions.\n{}\n{}\n\nConversation:\n{}\n\nRespond as {}.", profile.name, profile.core_instructions, profile.writing_instructions, dialogue, profile.name);
             let record = serde_json::json!({
                 "instruction": instruction, "response": response.text,
                 "source_id": format!("personality:{}:{}", profile.profile_id, example.thread_id),
