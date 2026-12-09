@@ -91,3 +91,17 @@ The Main Body's first installation must use a bootstrap archive so that `dragon-
 - A fresh local recovery backup is created before executable replacement. The independent updater retains the prior executable and attempts rollback if the new process fails its early startup health acknowledgement.
 - That acknowledgement is not a long-term health guarantee. The previous executable is retained after a successful early acknowledgement.
 - Only Windows x86_64 and Linux x86_64 packages are currently built by this workflow. Other architectures and operating systems need their own tested build jobs before being advertised.
+
+
+## 6. Automatic main-branch builds (no local recompiling)
+
+The `.github/workflows/main-updates.yml` workflow builds precompiled Windows and Linux executables whenever code is pushed to `main`. It publishes the newest executable and matching signed manifests to the rolling `main-latest` GitHub Release. The Dragon client checks this fixed release URL, downloads only its platform executable, verifies its Ed25519 signature and SHA-256 digest, then uses the already-installed `dragon-updater` helper to close, replace, and relaunch Dragon. It never downloads the source repository or invokes Cargo on the user's computer.
+
+One-time repository configuration is required before signed packages can publish:
+
+1. Generate the signing key pair on a trusted development machine using the commands in section 2.
+2. Add the private 64-character seed as the Actions secret `DRAGON_UPDATE_SIGNING_KEY_HEX`.
+3. Add the matching public 64-character key as the Actions variable `DRAGON_UPDATE_PUBLIC_KEY_HEX`.
+4. Keep the private seed offline and never commit it. The workflow verifies that the public variable matches the private signing secret before publishing.
+
+After that setup, each successful push to `main` triggers the build and publication. If the signing values are absent or do not match, the build artifacts may complete but publication fails safely; Dragon will not accept unsigned packages. The first installation still needs the bootstrap package so `dragon-updater` is installed beside Dragon. Existing installs retain their data, settings, conversations, personalities, and models because updates replace only the application executable.
