@@ -573,7 +573,7 @@ impl DragonApp {
         let preview_result = self.sft_json_preview_job.as_ref().map(|receiver| receiver.try_recv());
         match preview_result {
             Some(Ok(Ok(preview))) => { if !preview.personality_profiles.is_empty() { self.sft_contains_private = true; } self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
-            Some(Ok(Err(error))) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("JSON preview failed: {error}")); self.sft_json_preview_job = None; }
+            Some(Ok(Err(error))) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("File preview failed: {error}")); self.sft_json_preview_job = None; }
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => { self.sft_prepare_status = Some("JSON preview worker exited unexpectedly.".into()); self.sft_json_preview_job = None; }
         }
@@ -641,14 +641,14 @@ impl DragonApp {
         ui.heading("3. Supervised instruction fine-tuning");
         ui.label("Fine-tune an evaluated Dragon pretraining candidate with curated instruction/response examples. Prompt tokens are context only; loss is applied to response tokens.");
         ui.label("Import structured JSON or JSONL. Dragon previews records, maps them to supervised examples, then prepares source-isolated splits. Nothing trains until you approve the prepared dataset.");
-        ui.label("Input JSON / JSONL path:");
+        ui.label("Input conversation or training file (JSON, JSONL, TXT, MD):");
         if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
         ui.horizontal(|ui| {
             ui.label("Default source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
             ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
         });
         let mut mapping_changed = false;
-        ui.collapsing("JSON field mapping (dotted paths supported)", |ui| {
+        ui.collapsing("Structured-data field mapping (JSON/JSONL only; dotted paths supported)", |ui| {
             let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
                 let mut changed = false;
                 ui.horizontal(|ui| { ui.label(label); changed = ui.text_edit_singleline(value.get_or_insert_with(String::new)).changed(); });
@@ -671,7 +671,7 @@ impl DragonApp {
         let preview_enabled = self.sft_json_preview_job.is_none() && self.sft_prepare_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty() && !self.sft_json_source.trim().is_empty()
             && !self.sft_json_license.trim().is_empty();
-        if ui.add_enabled(preview_enabled, egui::Button::new("Preview JSON records")).clicked() {
+        if ui.add_enabled(preview_enabled, egui::Button::new("Preview and auto-parse file")).clicked() {
             let path: std::path::PathBuf = self.sft_input_jsonl.trim().into();
             let mapping = self.sft_json_mapping.clone();
             let source = self.sft_json_source.clone();
@@ -682,7 +682,7 @@ impl DragonApp {
                 let _ = sender.send(result);
             });
             match spawned {
-                Ok(_) => { self.sft_json_preview_job = Some(receiver); self.sft_json_preview = None; self.sft_prepare_status = Some("Previewing structured JSON in the background…".into()); }
+                Ok(_) => { self.sft_json_preview_job = Some(receiver); self.sft_json_preview = None; self.sft_prepare_status = Some("Detecting format and parsing conversation data in the background…".into()); }
                 Err(error) => self.sft_prepare_status = Some(format!("Could not start JSON preview: {error}")),
             }
         }
@@ -715,7 +715,7 @@ impl DragonApp {
                 for profile in &personality_profiles {
                     ui.label(format!("{} — {} conversation(s), {} dialogue examples", profile.name, profile.imported_thread_count, profile.imported_exchange_count));
                 }
-                ui.label("The character’s core instructions and approved conversation history are stored together as personality data. This does not create a separate conversation section or automatically retrain the model.");
+                ui.label("Character identity, explicit traits, writing style, and conversation examples are organized together in Personality. Approved examples can also enter supervised training; model weights change only after you approve training and later promote an evaluated candidate.");
                 if ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked() {
                     match AppPaths::discover() {
                         Ok(paths) => match crate::intelligence::personality_data::save_personality_profiles(&paths.data, &personality_profiles) {
@@ -911,7 +911,7 @@ impl DragonApp {
         for file in dropped {
             let Some(path) = file.path else { continue };
             let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
-            if extension.eq_ignore_ascii_case("json") || extension.eq_ignore_ascii_case("jsonl") {
+            if ["json", "jsonl", "txt", "md", "markdown"].iter().any(|supported| extension.eq_ignore_ascii_case(supported)) {
                 if path.is_file() { structured.push(path); }
                 else { errors.push(format!("{} is not a regular JSON file", path.display())); }
             } else {
@@ -1007,10 +1007,10 @@ impl DragonApp {
                 });
                 match spawned {
                     Ok(_) => self.sft_json_preview_job = Some(receiver),
-                    Err(error) => self.sft_prepare_status = Some(format!("Could not preview dropped JSON: {error}")),
+                    Err(error) => self.sft_prepare_status = Some(format!("Could not preview dropped file: {error}")),
                 }
             }
-            self.dataset_status = Some(format!("Structured dataset received: {}. Dragon is previewing JSON/JSONL automatically. Review its source rights and approve preparation before supervised training.", path.display()));
+            self.dataset_status = Some(format!("Structured dataset received: {}. Dragon is detecting the format and parsing it automatically. Review extracted examples, personality traits, source rights, and approve preparation before supervised training.", path.display()));
         }
         if !errors.is_empty() {
             self.dataset_status = Some(format!("Some dropped items could not be imported: {}", errors.join(" | ")));
@@ -1027,7 +1027,7 @@ impl DragonApp {
                 ui.add_space(16.0);
                 ui.heading(if hovering { "Release to add training data" } else { "Drag & drop training data here" });
                 ui.label("Text: .txt, .md, .csv and folders");
-                ui.label("Structured: .json and .jsonl instruction, Q&A, chat, or knowledge records");
+                ui.label("Structured: .json, .jsonl, .txt and .md conversations, Q&A, or reference material");
                 ui.label("Imports stay local. Dragon previews and checks data before any training begins.");
                 ui.add_space(16.0);
             });
