@@ -12,7 +12,7 @@ pub fn stage_and_handoff(paths:&AppPaths,settings:&Settings,database:&Database,b
     let release=updater::verify_manifest(&manifest,&settings.update_public_key_hex)?;
     anyhow::ensure!(release.channel==settings.update_channel,"release channel does not match configured channel");
     updater::validate_target(&release)?;
-    let current=env!("CARGO_PKG_VERSION");
+    let current=env!("DRAGON_BUILD_VERSION");
     anyhow::ensure!(version_tuple(&release.version)? > version_tuple(current)?,"release is not newer than this installation");
     anyhow::ensure!(version_tuple(current)? >= version_tuple(&release.minimum_supported_version)?,
         "installed version is below this release's minimum supported version");
