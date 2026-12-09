@@ -584,8 +584,43 @@ impl DragonApp {
         }
         if let Some(status) = &self.sft_prepare_status { ui.label(status); }
         ui.label("The resulting directory is selected as the SFT dataset after preparation completes.");
-        ui.label("Source pretraining run directory (an evaluated run under data/models/runs):");
-        ui.text_edit_singleline(&mut self.sft_source_run);
+        ui.label("Starting model — select an evaluated Dragon pretraining run:");
+        let mut scan_sources = false;
+        if ui.button("Find evaluated starting models").clicked() { scan_sources = true; }
+        if scan_sources {
+            match AppPaths::discover() {
+                Ok(paths) => match find_resumable_runs(paths.data.join("models").join("runs")) {
+                    Ok(runs) => {
+                        let count = runs.iter().filter(|run| run.status == "evaluated").count();
+                        self.resumable_runs = runs;
+                        self.resume_runs_status = format!("Found {count} evaluated starting model(s).");
+                    }
+                    Err(error) => self.sft_status = format!("Could not scan starting models: {error}"),
+                },
+                Err(error) => self.sft_status = format!("Could not resolve Dragon data directory: {error}"),
+            }
+        }
+        let evaluated_count = self.resumable_runs.iter().filter(|run| run.status == "evaluated").count();
+        if evaluated_count > 0 {
+            let selected_name = std::path::Path::new(&self.sft_source_run)
+                .file_name().and_then(|name| name.to_str()).unwrap_or("Choose a starting model");
+            egui::ComboBox::from_id_source("sft_source_run_selector")
+                .selected_text(selected_name)
+                .show_ui(ui, |ui| {
+                    for run in self.resumable_runs.iter().filter(|run| run.status == "evaluated") {
+                        let name = run.run_dir.file_name().and_then(|value| value.to_str()).unwrap_or("evaluated run");
+                        let label = format!("{name} — validation {:.4}, test {:.4}",
+                            run.validation_loss.unwrap_or(f32::INFINITY),
+                            run.test_loss.unwrap_or(f32::INFINITY));
+                        ui.selectable_value(&mut self.sft_source_run, run.run_dir.display().to_string(), label);
+                    }
+                });
+        } else {
+            ui.label("No evaluated starting model found yet. Complete and evaluate a pretraining run, then scan again.");
+        }
+        ui.collapsing("Use a custom Dragon run directory", |ui| {
+            ui.text_edit_singleline(&mut self.sft_source_run);
+        });
         ui.label("Prepared instruction dataset directory:");
         ui.text_edit_singleline(&mut self.sft_dataset_dir);
         ui.horizontal(|ui| {
@@ -670,6 +705,12 @@ impl DragonApp {
     fn training_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Dragon Model Training");
         ui.label("Prepare a local, provenance-tracked text corpus. Source data stays on this device.");
+        ui.group(|ui| {
+            ui.heading("Quick start — choose the right training path");
+            ui.label("General text corpus: use steps 1 and 2. Dragon learns a tokenizer and initializes a new native model; there is no model to load first.");
+            ui.label("Question/answer or chat examples: use step 3 (supervised fine-tuning). This requires an evaluated Dragon pretraining run as the starting model.");
+            ui.label("Dragon does not import third-party model checkpoints. All datasets, runs, and model artifacts stay local.");
+        });
         ui.add_space(8.0);
 
         ui.group(|ui| {

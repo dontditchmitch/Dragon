@@ -1,4 +1,5 @@
 ## Unreleased
+- Streamline the Training page with a clear pretraining-versus-instruction-tuning quick start and a selector for evaluated Dragon starting models, avoiding manual run-path entry in the common workflow.
 - Remove the earlier character-count pre-trim before inference so tokenizer-aware context packing, rather than approximate character counts, decides which conversation turns fit.
 - Add configurable native decoding controls: temperature, nucleus (top-p) sampling, recent-output repetition penalty, and a reproducible sampling seed. Settings apply to the next reply and remain backward-compatible with older configuration files.
 - Improve native inference context packing using the model's actual token window: preserve Dragon's core instruction and system messages, discard oldest conversational turns first, and retain the newest turn when truncation is unavoidable.
