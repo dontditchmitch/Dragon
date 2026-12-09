@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
                 std::sync::Arc::new(assistant::NoModel::load_failed(&message))
             }
         };
-    let assistant=assistant::Assistant::new(&database,identity.instance_id,model,&paths.data).context("start assistant worker")?;
+    let assistant=assistant::Assistant::new_with_data_dir(&database,identity.instance_id,model,&paths.data).context("start assistant worker")?;
     assistant.configure_generation(assistant::GenerationOptions {
         temperature: settings.generation_temperature,
         top_p: settings.generation_top_p,

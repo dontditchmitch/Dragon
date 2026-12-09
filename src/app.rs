@@ -336,7 +336,7 @@ impl DragonApp {
         ui.label(format!("Model: {}", self.assistant.model_name()));
         let profiles = self.assistant.personality_profiles().to_vec();
         let mut selected_personality = self.assistant.active_personality_id().map(str::to_owned);
-        egui::ComboBox::from_id_source("assistant_personality_profile")
+        egui::ComboBox::from_id_salt("assistant_personality_profile")
             .selected_text(self.assistant.active_personality_name().unwrap_or("Dragon default"))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut selected_personality, None, "Dragon default");
@@ -757,7 +757,7 @@ impl DragonApp {
         if evaluated_count > 0 {
             let selected_name = std::path::Path::new(&self.sft_source_run)
                 .file_name().and_then(|name| name.to_str()).unwrap_or("Choose a starting model");
-            egui::ComboBox::from_id_source("sft_source_run_selector")
+            egui::ComboBox::from_id_salt("sft_source_run_selector")
                 .selected_text(selected_name)
                 .show_ui(ui, |ui| {
                     for run in self.resumable_runs.iter().filter(|run| run.status == "evaluated") {

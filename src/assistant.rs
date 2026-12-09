@@ -333,7 +333,11 @@ pub struct Assistant {
 }
 
 impl Assistant {
-    pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>, data_dir: impl AsRef<Path>) -> Result<Self> {
+    pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>) -> Result<Self> {
+        let data_dir = std::env::current_dir().unwrap_or_default().join("data");
+        Self::new_with_data_dir(database, origin, model, data_dir)
+    }
+    pub fn new_with_data_dir(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>, data_dir: impl AsRef<Path>) -> Result<Self> {
         let engine = Engine::start(model)?;
         let personality_data_dir = data_dir.as_ref().to_path_buf();
         let personality_profiles = load_personality_profiles(&personality_data_dir).map_err(|error| anyhow::anyhow!(error))?;
