@@ -176,6 +176,57 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format, records, warnings })
 }
 
+
+/// Convert a reviewed JSON/JSONL preview into the existing provenance-aware
+/// instruction dataset pipeline. The temporary normalized JSONL is deleted
+/// whether preparation succeeds or fails; the original source is never changed.
+pub fn prepare_json_instruction_dataset(
+    input: impl AsRef<Path>,
+    output_dir: impl AsRef<Path>,
+    dataset_name: &str,
+    language: &str,
+    source: &str,
+    license: &str,
+    private_data_authorized: bool,
+    mapping: &JsonFieldMapping,
+) -> Result<super::instruction_dataset::InstructionDatasetSummary, String> {
+    use super::instruction_dataset::{prepare_instruction_dataset, InstructionDatasetRequest, InstructionExample};
+    if source.trim().is_empty() || license.trim().is_empty() {
+        return Err("JSON training requires an explicit source name and license/terms".into());
+    }
+    let preview = preview_json_dataset(input.as_ref(), mapping, source, license).map_err(|e| e.to_string())?;
+    if preview.records.iter().any(|r| r.license.trim().is_empty() || r.source.trim().is_empty()) {
+        return Err("every imported record must have source and license provenance".into());
+    }
+    let temp = std::env::temp_dir().join(format!("dragon-json-normalized-{}.jsonl", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<super::instruction_dataset::InstructionDatasetSummary, String> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        for record in &preview.records {
+            let normalized = InstructionExample {
+                instruction: record.instruction.clone(),
+                response: record.response.clone(),
+                source_id: record.source_id.clone(),
+                source: record.source.clone(),
+                license: record.license.clone(),
+                contains_private_data: private_data_authorized,
+            };
+            serde_json::to_writer(&mut file, &normalized).map_err(|e| e.to_string())?;
+            file.write_all(b"\\n").map_err(|e| e.to_string())?;
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        prepare_instruction_dataset(&InstructionDatasetRequest {
+            input_jsonl: temp.clone(),
+            output_dir: output_dir.as_ref().to_path_buf(),
+            dataset_name: dataset_name.to_owned(),
+            language: language.to_owned(),
+            private_data_authorized,
+        })
+    })();
+    let _ = fs::remove_file(&temp);
+    result
+}
+
 #[cfg(test)] mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
