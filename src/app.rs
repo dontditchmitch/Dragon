@@ -73,6 +73,7 @@ pub struct DragonApp {
     sft_training_approved: bool,
     personality_preference_input: String,
     personality_correction_input: String,
+    selected_personality_thread_id: Option<String>,
 }
 
 impl DragonApp {
@@ -116,6 +117,7 @@ impl DragonApp {
             sft_prepare_job: None, sft_prepare_status: None, sft_training_approved: false,
             personality_preference_input: String::new(),
             personality_correction_input: String::new(),
+            selected_personality_thread_id: None,
         }
     }
 
@@ -360,6 +362,44 @@ impl DragonApp {
                     }),
                     Err(error) => self.assistant.notice = Some(format!("Personality changed for this session, but could not save the selection: {error:#}")),
                 }
+            }
+        }
+        if let Some(profile_id) = self.assistant.active_personality_id().map(str::to_owned) {
+            let imported_threads = self.assistant.personality_profiles().iter()
+                .find(|profile| profile.profile_id == profile_id)
+                .map(|profile| profile.conversation_threads.clone())
+                .unwrap_or_default();
+            if !imported_threads.is_empty() {
+                if self.selected_personality_thread_id.as_ref()
+                    .is_none_or(|selected| !imported_threads.iter().any(|thread| &thread.thread_id == selected)) {
+                    self.selected_personality_thread_id = None;
+                }
+                let selected_name = imported_threads.iter()
+                    .find(|thread| Some(thread.thread_id.as_str()) == self.selected_personality_thread_id.as_deref())
+                    .map(|thread| thread.thread_name.as_str())
+                    .unwrap_or("Choose an imported conversation");
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("assistant_imported_conversation")
+                        .selected_text(selected_name)
+                        .show_ui(ui, |ui| {
+                            for thread in &imported_threads {
+                                ui.selectable_value(
+                                    &mut self.selected_personality_thread_id,
+                                    Some(thread.thread_id.clone()),
+                                    format!("{} ({} messages)", thread.thread_name, thread.turns.len()),
+                                );
+                            }
+                        });
+                    let can_continue = !busy && self.selected_personality_thread_id.is_some();
+                    if ui.add_enabled(can_continue, egui::Button::new("Continue Conversation")).clicked() {
+                        if let Some(thread_id) = self.selected_personality_thread_id.as_deref() {
+                            if let Err(error) = self.assistant.open_personality_thread(&self.database, &profile_id, thread_id) {
+                                self.assistant.notice = Some(format!("Could not continue imported conversation: {error:#}"));
+                            }
+                        }
+                    }
+                });
+                ui.label("Imported conversations are preserved separately from short training examples. Reopening a thread returns to its existing local continuation.");
             }
         }
         if self.assistant.active_personality_id().is_some() {

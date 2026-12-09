@@ -43,6 +43,12 @@ impl Database {
                 created_at TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at);
+             CREATE TABLE IF NOT EXISTS imported_threads (
+                profile_id TEXT NOT NULL,
+                source_thread_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations(id) ON DELETE CASCADE,
+                PRIMARY KEY(profile_id, source_thread_id)
+             );
              CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
                 scope TEXT NOT NULL CHECK(scope IN ('local','shared')),
@@ -164,6 +170,60 @@ impl Database {
         let mut messages = Vec::new();
         for row in rows { messages.push(row?); }
         Ok(messages)
+    }
+
+    /// Return the existing local continuation for an imported source thread,
+    /// or atomically create it and copy the complete ordered dialogue once.
+    pub fn import_conversation_once(
+        &self,
+        profile_id: &str,
+        source_thread_id: &str,
+        title: &str,
+        origin_instance: Uuid,
+        messages: &[(String, String)],
+    ) -> Result<Uuid> {
+        anyhow::ensure!(!profile_id.trim().is_empty(), "personality profile ID is empty");
+        anyhow::ensure!(!source_thread_id.trim().is_empty(), "source thread ID is empty");
+        anyhow::ensure!(!messages.is_empty(), "source conversation has no messages");
+        for (role, content) in messages {
+            anyhow::ensure!(role == "user" || role == "assistant", "imported conversation contains an unsupported role");
+            anyhow::ensure!(!content.trim().is_empty(), "imported conversation contains an empty message");
+        }
+        if let Some(existing) = self.connection.query_row(
+            "SELECT conversation_id FROM imported_threads WHERE profile_id=?1 AND source_thread_id=?2",
+            params![profile_id, source_thread_id],
+            |row| row.get::<_, String>(0),
+        ).optional()? {
+            return Ok(Uuid::parse_str(&existing)?);
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        // Recheck inside the write transaction to avoid duplicate imports.
+        if let Some(existing) = transaction.query_row(
+            "SELECT conversation_id FROM imported_threads WHERE profile_id=?1 AND source_thread_id=?2",
+            params![profile_id, source_thread_id],
+            |row| row.get::<_, String>(0),
+        ).optional()? {
+            transaction.commit()?;
+            return Ok(Uuid::parse_str(&existing)?);
+        }
+        let conversation = Uuid::new_v4();
+        let now = chrono::Utc::now().to_rfc3339();
+        transaction.execute(
+            "INSERT INTO conversations(id,title,created_at,updated_at) VALUES(?1,?2,?3,?3)",
+            params![conversation.to_string(), title, now],
+        )?;
+        transaction.execute(
+            "INSERT INTO imported_threads(profile_id,source_thread_id,conversation_id) VALUES(?1,?2,?3)",
+            params![profile_id, source_thread_id, conversation.to_string()],
+        )?;
+        for (role, content) in messages {
+            transaction.execute(
+                "INSERT INTO messages(id,conversation_id,origin_instance,role,content,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![Uuid::new_v4().to_string(), conversation.to_string(), origin_instance.to_string(), role, content, now],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(conversation)
     }
 
     pub fn latest_conversation(&self) -> Result<Option<Uuid>> {
@@ -296,6 +356,22 @@ mod conversation_store_tests {
         let recent = database.load_messages(conversation, 2).unwrap();
         let contents: Vec<&str> = recent.iter().map(|(_, content)| content.as_str()).collect();
         assert_eq!(contents, ["second", "third"]);
+    }
+
+    #[test]
+    fn imported_thread_is_created_once_and_preserves_message_order() {
+        let database = open_temp_database();
+        let origin = Uuid::new_v4();
+        let turns = vec![
+            ("user".to_string(), "Hello".to_string()),
+            ("assistant".to_string(), "Good day.".to_string()),
+            ("user".to_string(), "Continue please.".to_string()),
+        ];
+        let first = database.import_conversation_once("chloe", "thread-1", "Chloe's Requests", origin, &turns).unwrap();
+        let second = database.import_conversation_once("chloe", "thread-1", "Chloe's Requests", origin, &turns).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(database.load_messages(first, 10).unwrap(), turns);
+        assert_eq!(database.latest_conversation().unwrap(), Some(first));
     }
 
     #[test]

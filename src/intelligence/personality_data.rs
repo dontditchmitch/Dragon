@@ -29,6 +29,15 @@ pub struct PersonalityExample {
     pub turns: Vec<PersonalityTurn>,
 }
 
+/// Complete imported source conversation, retained independently from short
+/// training examples so a user can resume the original thread.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PersonalityThread {
+    pub thread_id: String,
+    pub thread_name: String,
+    pub turns: Vec<PersonalityTurn>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PersonalityProfile {
     pub profile_id: String,
@@ -37,6 +46,9 @@ pub struct PersonalityProfile {
     pub writing_instructions: String,
     pub learned_preferences: Vec<String>,
     pub conversation_examples: Vec<PersonalityExample>,
+    /// Full source threads; examples above remain bounded context windows for SFT.
+    #[serde(default)]
+    pub conversation_threads: Vec<PersonalityThread>,
     pub imported_thread_count: usize,
     pub imported_exchange_count: usize,
     pub source_format: String,
@@ -98,6 +110,7 @@ pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, St
         profiles.insert(id.clone(), PersonalityProfile {
             profile_id: id, name, core_instructions: core, writing_instructions: writing,
             learned_preferences: Vec::new(), conversation_examples: Vec::new(),
+            conversation_threads: Vec::new(),
             imported_thread_count: 0, imported_exchange_count: 0,
             source_format: "Dexie conversation export v1".into(), contains_private_data: true,
         });
@@ -136,6 +149,13 @@ pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, St
         }
         if turns.iter().any(|turn| turn.speaker == "user") {
             profile.imported_thread_count += 1;
+            if turns.iter().any(|turn| turn.speaker == "character") {
+                profile.conversation_threads.push(PersonalityThread {
+                    thread_id: thread_id.clone(),
+                    thread_name: thread_name.clone(),
+                    turns: turns.clone(),
+                });
+            }
         }
         for index in 0..turns.len() {
             if turns[index].speaker != "character" || index == 0 || turns[index - 1].speaker != "user" { continue; }
@@ -209,6 +229,12 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
                     }
                 }
                 merged.conversation_examples = existing.conversation_examples;
+                merged.conversation_threads = existing.conversation_threads;
+                for thread in &profile.conversation_threads {
+                    if !merged.conversation_threads.iter().any(|saved| saved.thread_id == thread.thread_id) {
+                        merged.conversation_threads.push(thread.clone());
+                    }
+                }
                 for example in &profile.conversation_examples {
                     if !merged.conversation_examples.contains(example) {
                         merged.conversation_examples.push(example.clone());
@@ -289,7 +315,9 @@ pub fn load_personality_profiles(data_dir: impl AsRef<Path>) -> Result<Vec<Perso
             || profile.name.chars().count() > 200
             || profile.core_instructions.chars().count() > MAX_MESSAGE_CHARS
             || profile.writing_instructions.chars().count() > MAX_MESSAGE_CHARS
-            || profile.conversation_examples.len() > MAX_EXAMPLES_PER_PROFILE { continue; }
+            || profile.conversation_examples.len() > MAX_EXAMPLES_PER_PROFILE
+            || profile.conversation_threads.len() > MAX_THREADS
+            || profile.conversation_threads.iter().any(|thread| thread.turns.len() > MAX_MESSAGES) { continue; }
         profiles.push(profile);
     }
     profiles.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));

@@ -428,6 +428,45 @@ impl Assistant {
         self.learning_proposal = None;
         Ok(())
     }
+    /// Open or create a local continuation of a complete imported character thread.
+    /// Reopening the same source thread returns its existing local conversation.
+    pub fn open_personality_thread(
+        &mut self,
+        database: &Database,
+        profile_id: &str,
+        thread_id: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(self.pending.is_none(), "wait for Dragon to finish the current reply before switching conversations");
+        let profile = self.personality_profiles.iter()
+            .find(|profile| profile.profile_id == profile_id)
+            .ok_or_else(|| anyhow::anyhow!("selected personality profile was not found"))?;
+        let thread = profile.conversation_threads.iter()
+            .find(|thread| thread.thread_id == thread_id)
+            .ok_or_else(|| anyhow::anyhow!("selected imported conversation was not found"))?;
+        let messages = thread.turns.iter().filter_map(|turn| {
+            let role = match turn.speaker.as_str() {
+                "user" => "user",
+                "character" => "assistant",
+                _ => return None,
+            };
+            Some((role.to_owned(), turn.text.clone()))
+        }).collect::<Vec<_>>();
+        let conversation = database.import_conversation_once(
+            profile_id, thread_id, &thread.thread_name, self.origin, &messages,
+        )?;
+        self.conversation = conversation;
+        self.messages = database.load_messages(conversation, HISTORY_LIMIT)?
+            .into_iter()
+            .filter_map(|(role, content)| {
+                ChatRole::parse(&role).map(|role| ChatMessage { role, content })
+            })
+            .collect();
+        self.active_personality_id = Some(profile_id.to_owned());
+        self.learning_proposal = None;
+        self.notice = Some(format!("Continuing '{}' with {} imported messages.", thread.thread_name, messages.len()));
+        Ok(())
+    }
+
     pub fn reload_personality_profiles(&mut self, data_dir: impl AsRef<Path>) -> Result<()> {
         self.personality_data_dir = data_dir.as_ref().to_path_buf();
         self.personality_profiles = load_personality_profiles(&self.personality_data_dir).map_err(|error| anyhow::anyhow!(error))?;
