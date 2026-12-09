@@ -97,17 +97,16 @@ impl NativeLanguageModel {
         &self.artifact_dir
     }
 
-    fn next_token(&self, context: &[u32], generated: &[u32],
+    fn next_token(&self, logits: &[f32], generated: &[u32],
         options: GenerationOptions, rng: &mut u64) -> Result<u32> {
-        let mut logits = self.model.forward_last(context, 0)
-            .context("run Dragon Transformer inference pass")?;
+        let mut adjusted = logits.to_vec();
         for token in generated.iter().rev().take(64) {
-            if let Some(value) = logits.get_mut(*token as usize) {
+            if let Some(value) = adjusted.get_mut(*token as usize) {
                 *value = if *value > 0.0 { *value / options.repetition_penalty }
                     else { *value * options.repetition_penalty };
             }
         }
-        select_token(&logits, options.temperature, options.top_p, rng)
+        select_token(&adjusted, options.temperature, options.top_p, rng)
     }
 
     /// Pack the conversation against the model's real token context window.
@@ -196,22 +195,35 @@ impl LanguageModel for NativeLanguageModel {
         let options = *self.generation.read()
             .map_err(|_| anyhow::anyhow!("generation settings lock was poisoned"))?;
         let mut rng = options.seed.max(1);
+
+        // Prime the cache once with the prompt. Each subsequent token adds
+        // exactly one position instead of recomputing the entire prefix.
+        let mut caches = self.model.new_kv_cache();
+        let mut logits = Vec::new();
+        for (position, token) in tokens.iter().copied().enumerate() {
+            logits = self.model.forward_cached_token(token, position, &mut caches)
+                .context("prime Dragon Transformer KV cache")?;
+        }
+
         for _ in 0..generation_limit {
             if request.cancel.is_cancelled() {
                 break;
             }
-            let next = self.next_token(&tokens, &generated, options, &mut rng)?;
-            tokens.push(next);
+            let next = self.next_token(&logits, &generated, options, &mut rng)?;
             generated.push(next);
+            tokens.push(next);
 
-            // Publish a full decoded snapshot rather than a byte delta. The
-            // tokenizer is byte-level, so a token may end in the middle of a
-            // UTF-8 code point; replacement snapshots keep the UI valid.
             let snapshot = self.tokenizer.decode_lossy(&generated)
                 .context("decode partial Dragon response")?;
             if snapshot != previous_snapshot {
                 on_update(&snapshot);
                 previous_snapshot = snapshot;
+            }
+
+            if generated.len() < generation_limit {
+                logits = self.model.forward_cached_token(
+                    next, tokens.len() - 1, &mut caches,
+                ).context("advance Dragon Transformer KV cache")?;
             }
         }
         self.tokenizer.decode_lossy(&generated)
