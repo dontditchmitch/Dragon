@@ -119,7 +119,7 @@ impl NativeLanguageModel {
             .min(context_limit.saturating_sub(1));
         let prompt_limit = context_limit.saturating_sub(generation_limit).max(1);
         let mut base = self.tokenizer.encode(
-            "You are Dragon, a local assistant. Be clear, honest, and helpful. Do not claim actions or knowledge you do not have.\\n",
+            "You are Dragon, a local assistant. Be clear, honest, and helpful. Do not claim actions or knowledge you do not have.\n",
         ).context("tokenize Dragon system instruction")?;
         if base.len() >= prompt_limit {
             base.truncate(prompt_limit);
@@ -134,7 +134,7 @@ impl NativeLanguageModel {
                 ChatRole::User => "User",
                 ChatRole::Assistant => "Assistant",
             };
-            let encoded = self.tokenizer.encode(&format!("{role}:\\n{}\\n", message.content))
+            let encoded = self.tokenizer.encode(&format!("{role}:\n{}\n", message.content))
                 .context("tokenize assistant conversation message")?;
             if message.role == ChatRole::System { system.push(encoded); }
             else { turns.push(encoded); }
@@ -160,7 +160,7 @@ impl NativeLanguageModel {
             } else { break; }
         }
         for turn in selected.into_iter().rev() { base.extend(turn); }
-        let suffix = self.tokenizer.encode("Assistant:\\n")
+        let suffix = self.tokenizer.encode("Assistant:\n")
             .context("tokenize assistant response prefix")?;
         if base.len() + suffix.len() <= prompt_limit { base.extend(suffix); }
         Ok(base)
