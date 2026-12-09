@@ -400,6 +400,8 @@ mod tests {
         assert!(decoded.contains("You are Dragon"));
         assert!(decoded.contains("LATEST-QUESTION"));
         assert!(decoded.contains("system-rule"));
+        assert!(decoded.contains("User:\nLATEST-QUESTION\n"));
+        assert!(!decoded.contains("\\\\n"));
         assert!(!decoded.contains("oldest-turn-should-drop"));
         fs::remove_dir_all(dir).unwrap();
     }
