@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -100,6 +100,30 @@ impl std::fmt::Display for DatasetError {
 impl std::error::Error for DatasetError {}
 impl From<std::io::Error> for DatasetError { fn from(value: std::io::Error) -> Self { Self::Io(value) } }
 impl From<serde_json::Error> for DatasetError { fn from(value: serde_json::Error) -> Self { Self::Serialization(value) } }
+
+/// Recursively collect supported local corpus files from dropped files/folders.
+/// Symbolic links are ignored to avoid following paths outside the selected folder tree.
+/// Supported generic-corpus formats are UTF-8 .txt, .md, and .csv files.
+pub fn collect_supported_text_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, DatasetError> {
+    fn visit(path: &Path, found: &mut BTreeSet<PathBuf>) -> Result<(), DatasetError> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() { return Ok(()); }
+        if metadata.is_dir() {
+            let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+            entries.sort_by_key(|entry| entry.path());
+            for entry in entries { visit(&entry.path(), found)?; }
+        } else if metadata.is_file() {
+            let supported = path.extension().and_then(|ext| ext.to_str())
+                .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "txt" | "md" | "csv"));
+            if supported { found.insert(path.to_path_buf()); }
+        }
+        Ok(())
+    }
+    let mut found = BTreeSet::new();
+    for path in paths { visit(path, &mut found)?; }
+    if found.is_empty() { return Err(DatasetError::NoSourceFiles); }
+    Ok(found.into_iter().collect())
+}
 
 /// Prepare UTF-8 line-oriented text files into stable 80/10/10 splits.
 ///
@@ -263,6 +287,28 @@ mod tests {
             contains_private_data: false, private_data_authorized: false,
             source_files: vec![source], output_dir: root.join("prepared"),
         }
+    }
+
+    #[test]
+    fn recursively_collects_supported_files_and_ignores_other_formats() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("a.txt"), "alpha").unwrap();
+        fs::write(root.join("nested").join("b.md"), "beta").unwrap();
+        fs::write(root.join("nested").join("ignored.pdf"), "not parsed").unwrap();
+        let files = collect_supported_text_files(&[root.clone()]).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().any(|path| path.ends_with("a.txt")));
+        assert!(files.iter().any(|path| path.ends_with("b.md")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_drop_without_supported_corpus_files() {
+        let root = temp_dir(); fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("notes.pdf"), "not supported").unwrap();
+        assert!(matches!(collect_supported_text_files(&[root.clone()]), Err(DatasetError::NoSourceFiles)));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
