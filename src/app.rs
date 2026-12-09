@@ -786,7 +786,33 @@ impl DragonApp {
         }
         if let Some(preview) = &self.sft_json_preview {
             ui.group(|ui| {
+                let distinct_sources = preview.records.iter()
+                    .map(|record| record.source_id.as_str())
+                    .collect::<std::collections::BTreeSet<_>>().len();
+                let approved_personality = preview.personality_profiles.iter()
+                    .flat_map(|profile| profile.conversation_examples.iter())
+                    .filter(|example| example.training_approved).count();
+                let pending_personality = preview.personality_profiles.iter()
+                    .flat_map(|profile| profile.conversation_examples.iter())
+                    .filter(|example| !example.training_approved).count();
                 ui.strong(format!("{} preview: {} usable examples", preview.format, preview.records.len()));
+                ui.label(format!("SFT readiness: {} examples · {} independent source(s)", preview.records.len(), distinct_sources));
+                if preview.records.len() < 10 {
+                    ui.colored_label(egui::Color32::YELLOW,
+                        format!("Not ready: at least 10 unique instruction/response examples are required ({} more needed).", 10 - preview.records.len()));
+                } else if distinct_sources < 3 {
+                    ui.colored_label(egui::Color32::YELLOW,
+                        format!("Not ready: at least 3 independent source IDs are required for train/validation/test isolation ({} more needed).", 3 - distinct_sources));
+                } else {
+                    ui.label("Basic example/source minimums met. Final preparation still checks source split distribution and tokenized split lengths.");
+                }
+                if approved_personality + pending_personality > 0 {
+                    ui.label(format!("Personality archive: {} approved example(s), {} awaiting review.", approved_personality, pending_personality));
+                    if preview.records.is_empty() && pending_personality > 0 {
+                        ui.colored_label(egui::Color32::YELLOW,
+                            "These imported character examples are not yet training-approved. Add the profile to Personality, review examples on the Assistant page, approve suitable examples, then export approved examples to SFT.");
+                    }
+                }
                 for warning in preview.warnings.iter().take(5) { ui.colored_label(egui::Color32::YELLOW, warning); }
                 for (index, record) in preview.records.iter().take(3).enumerate() {
                     ui.label(format!("Example {} — {:?}", index + 1, record.kind));
