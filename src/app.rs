@@ -3,7 +3,7 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
-    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, prepare_instruction_dataset, InstructionDatasetRequest, JsonFieldMapping, JsonDatasetPreview, preview_json_dataset},
+    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, JsonFieldMapping, JsonDatasetPreview, preview_json_dataset},
     intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
     intelligence::{InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig, promote_instruction_candidate},
 };
@@ -484,6 +484,14 @@ impl DragonApp {
     }
 
     fn poll_sft_dataset(&mut self) {
+        if let Some(receiver) = &self.sft_json_preview_job {
+            match receiver.try_recv() {
+                Ok(Ok(preview)) => { self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
+                Ok(Err(error)) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("JSON preview failed: {error}")); self.sft_json_preview_job = None; }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.sft_prepare_status = Some("JSON preview worker exited unexpectedly.".into()); self.sft_json_preview_job = None; }
+            }
+        }
         let Some(receiver) = &self.sft_prepare_job else { return };
         match receiver.try_recv() {
             Ok(status) => {
@@ -549,10 +557,10 @@ impl DragonApp {
         ui.label("Fine-tune an evaluated Dragon pretraining candidate with curated instruction/response examples. Prompt tokens are context only; loss is applied to response tokens.");
         ui.label("Import structured JSON or JSONL. Dragon previews records, maps them to supervised examples, then prepares source-isolated splits. Nothing trains until you approve the prepared dataset.");
         ui.label("Input JSON / JSONL path:");
-        ui.text_edit_singleline(&mut self.sft_input_jsonl);
+        if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
         ui.horizontal(|ui| {
-            ui.label("Default source"); ui.text_edit_singleline(&mut self.sft_json_source);
-            ui.label("License / terms"); ui.text_edit_singleline(&mut self.sft_json_license);
+            ui.label("Default source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+            ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
         });
         ui.collapsing("JSON field mapping (dotted paths supported)", |ui| {
             let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
