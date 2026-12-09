@@ -488,8 +488,11 @@ pub fn prepare_json_instruction_dataset(
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
         assert_eq!(preview.personality_profiles.len(), 1);
         assert_eq!(preview.personality_profiles[0].name, "Angela");
-        assert_eq!(preview.records.len(), 1);
-        assert!(preview.records[0].instruction.contains("Be precise."));
+        // Imported dialogue is intentionally not eligible for SFT until the user approves it.
+        assert!(preview.records.is_empty());
+        assert_eq!(preview.personality_profiles[0].conversation_examples.len(), 1);
+        assert!(!preview.personality_profiles[0].conversation_examples[0].training_approved);
+        assert!(preview.personality_profiles[0].conversation_examples[0].turns.last().unwrap().text.contains("Good day."));
         let _ = fs::remove_file(p);
     }
 
