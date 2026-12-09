@@ -446,8 +446,8 @@ impl Assistant {
         let thread_id = format!("live-{}", self.conversation);
         let p = self.personality_profiles.iter().find(|p| Some(p.profile_id.as_str()) == self.active_personality_id.as_deref())
             .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
-        anyhow::ensure!(!p.conversation_examples.iter().any(|e| e.thread_id == thread_id),
-            "this conversation has already been added to this personality");
+        anyhow::ensure!(!p.conversation_examples.iter().contains(&self.learning_proposal.clone().unwrap_or_else(|| PersonalityExample { thread_id: thread_id.clone(), thread_name: String::new(), turns: Vec::new() })),
+            "this exact conversation snapshot has already been added to this personality");
         self.learning_proposal = Some(PersonalityExample { thread_id, thread_name: "Reviewed Dragon conversation".into(), turns });
         Ok(())
     }
@@ -500,7 +500,7 @@ impl Assistant {
         let id = self.active_personality_id.clone().ok_or_else(|| anyhow::anyhow!("select a personality before approving learning"))?;
         let mut updated = self.personality_profiles.iter().find(|p| p.profile_id == id).cloned()
             .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
-        if updated.conversation_examples.iter().any(|e| e.thread_id == proposal.thread_id) {
+        if updated.conversation_examples.contains(&proposal) {
             self.learning_proposal = None;
             anyhow::bail!("this conversation was already saved");
         }
@@ -900,6 +900,12 @@ mod tests {
         let saved = load_personality_profiles(&data_dir).unwrap();
         assert_eq!(saved[0].conversation_examples.len(), 2);
         assert_eq!(saved[0].conversation_examples[1].thread_name, "Reviewed Dragon conversation");
+        assistant.send(&database, "Could you explain that more simply?").unwrap();
+        wait_until_idle(&mut assistant, &database);
+        assistant.propose_conversation_learning().unwrap();
+        assistant.approve_conversation_learning().unwrap();
+        let saved_again = load_personality_profiles(&data_dir).unwrap();
+        assert_eq!(saved_again[0].conversation_examples.len(), 3);
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
