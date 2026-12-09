@@ -102,6 +102,158 @@ fn collect_values<'a>(root: &'a Value, mapping: &JsonFieldMapping) -> Result<Vec
     }
     Ok(vec![root])
 }
+fn slug_text(value: &str) -> String {
+    let normalized = value.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>();
+    let compact = normalized.split('-').filter(|part| !part.is_empty()).take(8).collect::<Vec<_>>().join("-");
+    if compact.is_empty() { "imported-character".into() } else { compact }
+}
+
+fn preview_text_conversation(
+    path: &Path, text: &str, default_source: &str, default_license: &str,
+) -> Result<JsonDatasetPreview, JsonImportError> {
+    let mut character_name = path.file_stem().and_then(|v| v.to_str()).unwrap_or("Imported character").to_owned();
+    let mut core_traits = Vec::new();
+    let mut writing_traits = Vec::new();
+    let mut turns: Vec<(String, String)> = Vec::new();
+    let mut current: Option<usize> = None;
+    let mut warnings = Vec::new();
+    let mut saw_explicit_character = false;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            if current.is_some() { turns[current.unwrap()].1.push('\n'); }
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let metadata = [
+            ("character:", "name"), ("character name:", "name"), ("name:", "name"),
+            ("personality:", "core"), ("traits:", "core"), ("character traits:", "core"),
+            ("description:", "core"), ("background:", "core"), ("role:", "core"),
+            ("speaking style:", "writing"), ("writing style:", "writing"),
+            ("writing instructions:", "writing"), ("role instructions:", "core"),
+            ("instructions:", "core"),
+        ];
+        if let Some((prefix, target)) = metadata.iter().find(|(prefix, _)| lower.starts_with(prefix)) {
+            let value = line[prefix.len()..].trim();
+            if !value.is_empty() {
+                match *target {
+                    "name" => { character_name = value.to_owned(); saw_explicit_character = true; }
+                    "writing" => writing_traits.push(value.to_owned()),
+                    _ => core_traits.push(value.to_owned()),
+                }
+                continue;
+            }
+        }
+
+        let labelled = if line.starts_with('[') {
+            line.find(']').map(|end| (line[1..end].trim().to_owned(), line[end + 1..].trim().to_owned()))
+        } else {
+            line.find(':').and_then(|colon| {
+                let label = line[..colon].trim();
+                let content = line[colon + 1..].trim();
+                if !label.is_empty() && label.chars().count() <= 48 && !content.is_empty()
+                    && !label.contains(['/', '\\']) {
+                    Some((label.to_owned(), content.to_owned()))
+                } else { None }
+            })
+        };
+        if let Some((speaker, content)) = labelled {
+            let role = speaker.to_ascii_lowercase();
+            let normalized = if ["user", "human", "you", "human user"].contains(&role.as_str()) {
+                "user".to_owned()
+            } else if ["assistant", "ai", "bot", "character", "system assistant"].contains(&role.as_str()) {
+                "character".to_owned()
+            } else {
+                if !saw_explicit_character && character_name == path.file_stem().and_then(|v| v.to_str()).unwrap_or("Imported character") {
+                    character_name = speaker.clone();
+                }
+                "character".to_owned()
+            };
+            turns.push((normalized, content));
+            current = Some(turns.len() - 1);
+        } else if let Some(index) = current {
+            if !turns[index].1.is_empty() { turns[index].1.push('\n'); }
+            turns[index].1.push_str(line);
+        } else {
+            // Keep leading narrative/context as a separate user-provided context block.
+            turns.push(("context".into(), line.to_owned()));
+            current = Some(turns.len() - 1);
+        }
+    }
+
+    let usable_dialogue = turns.iter().any(|(role, _)| role == "user")
+        && turns.iter().any(|(role, _)| role == "character");
+    if !usable_dialogue {
+        let body = text.trim();
+        if body.is_empty() { return Err(JsonImportError::Invalid("text file is empty".into())); }
+        let record = JsonTrainingRecord {
+            instruction: format!("Use the following reference material when answering questions: {}", path.file_name().and_then(|v| v.to_str()).unwrap_or("imported text")),
+            response: body.to_owned(),
+            source_id: format!("text:{}", slug_text(&path.display().to_string())),
+            source: default_source.to_owned(), license: default_license.to_owned(),
+            kind: JsonDatasetKind::Knowledge,
+        };
+        warnings.push("No clear speaker-labelled dialogue was detected; imported as reference text rather than a character conversation.".into());
+        return Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format: "Plain text reference".into(), records: vec![record], warnings, personality_profiles: Vec::new() });
+    }
+
+    let mut records = Vec::new();
+    let mut examples = Vec::new();
+    let mut dialogue_turns = Vec::new();
+    for (role, content) in turns {
+        if role == "context" { continue; }
+        dialogue_turns.push((role.clone(), content.clone()));
+        if role == "character" && dialogue_turns.iter().rev().nth(1).is_some_and(|(r, _)| r == "user") {
+            let start = dialogue_turns.len().saturating_sub(7);
+            let history = dialogue_turns[start..].iter().map(|(r, t)| format!("{r}: {t}")).collect::<Vec<_>>().join("\n");
+            let instruction = format!("Respond as {}.\n{}{}\n\nConversation:\n{}",
+                character_name,
+                if core_traits.is_empty() { String::new() } else { format!("Personality and character traits: {}\n", core_traits.join("; ")) },
+                if writing_traits.is_empty() { String::new() } else { format!("Writing style: {}\n", writing_traits.join("; ")) },
+                history);
+            let response = content.clone();
+            records.push(JsonTrainingRecord {
+                instruction, response: response.clone(),
+                source_id: format!("text:{}", slug_text(&path.display().to_string())),
+                source: default_source.to_owned(), license: default_license.to_owned(),
+                kind: JsonDatasetKind::Conversation,
+            });
+            let example_turns = dialogue_turns[start..].iter().map(|(speaker, text)| super::personality_data::PersonalityTurn {
+                speaker: speaker.clone(), text: text.clone(),
+            }).collect();
+            examples.push(super::personality_data::PersonalityExample {
+                thread_id: slug_text(&path.display().to_string()),
+                thread_name: path.file_stem().and_then(|v| v.to_str()).unwrap_or("Imported conversation").to_owned(),
+                turns: example_turns,
+            });
+        }
+    }
+    if records.is_empty() {
+        return Err(JsonImportError::Invalid("speaker labels were detected, but no user-to-character response pairs could be formed".into()));
+    }
+    let profile = PersonalityProfile {
+        profile_id: slug_text(&format!("{}-{}", character_name, path.display())),
+        name: character_name,
+        core_instructions: core_traits.join("\n"),
+        writing_instructions: writing_traits.join("\n"),
+        learned_preferences: Vec::new(),
+        imported_thread_count: 1,
+        imported_exchange_count: records.len(),
+        conversation_examples: examples,
+        source_format: "Plain-text labelled conversation".into(),
+        contains_private_data: true,
+    };
+    if core_traits.is_empty() && writing_traits.is_empty() {
+        warnings.push("No explicit personality metadata was found. Dragon imported dialogue examples but did not invent character traits.".into());
+    }
+    Ok(JsonDatasetPreview {
+        source_path: path.to_path_buf(), format: "Plain text conversation".into(),
+        records, warnings, personality_profiles: vec![profile],
+    })
+}
+
 fn parse_record(value: &Value, mapping: &JsonFieldMapping, index: usize, default_source: &str, default_license: &str) -> Result<Vec<JsonTrainingRecord>, JsonImportError> {
     if let Some(messages_path) = &mapping.messages {
         if let Some(messages) = at_path(value, messages_path).and_then(Value::as_array) {
@@ -149,6 +301,10 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     if metadata.len() > MAX_JSON_BYTES { return Err(JsonImportError::TooLarge); }
     let bytes = fs::read(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| JsonImportError::Invalid(format!("source is not UTF-8: {e}")))?;
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if extension == "txt" || extension == "md" || extension == "markdown" {
+        return preview_text_conversation(path, text, default_source, default_license);
+    }
     let mut warnings = Vec::new();
     let force_jsonl = path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl"));
     let parsed_document = if force_jsonl { None } else { serde_json::from_str::<Value>(text).ok() };
@@ -267,6 +423,26 @@ pub fn prepare_json_instruction_dataset(
         assert_eq!(preview.personality_profiles[0].name, "Angela");
         assert_eq!(preview.records.len(), 1);
         assert!(preview.records[0].instruction.contains("Be precise."));
+        let _ = fs::remove_file(p);
+    }
+
+    #[test] fn imports_labelled_text_and_extracts_personality_traits() {
+        let p = fixture("roleplay", "Character: Angela\nPersonality: Calm, observant, precise.\nSpeaking style: Polite and concise.\n\nUser: Hello.\nAngela: Good morning.\nUser: How are you?\nAngela: Quite well, thank you.");
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
+        assert_eq!(preview.format, "Plain text conversation");
+        assert_eq!(preview.records.len(), 2);
+        assert_eq!(preview.personality_profiles.len(), 1);
+        assert_eq!(preview.personality_profiles[0].name, "Angela");
+        assert!(preview.personality_profiles[0].core_instructions.contains("Calm"));
+        assert!(preview.personality_profiles[0].writing_instructions.contains("Polite"));
+        let _ = fs::remove_file(p);
+    }
+
+    #[test] fn imports_unlabelled_text_as_reference_without_fabricating_traits() {
+        let p = fixture("plain-reference", "Dragon should learn from this reference document.");
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
+        assert_eq!(preview.records[0].kind, JsonDatasetKind::Knowledge);
+        assert!(preview.personality_profiles.is_empty());
         let _ = fs::remove_file(p);
     }
 
