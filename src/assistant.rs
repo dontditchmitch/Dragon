@@ -375,6 +375,51 @@ impl Assistant {
         let id = self.active_personality_id.as_deref()?;
         self.personality_profiles.iter().find(|p| p.profile_id == id).map(|p| p.name.as_str())
     }
+    /// Persist explicit SFT approval for one example in the active personality.
+    pub fn set_personality_example_training_approval(&mut self, index: usize, approved: bool) -> Result<()> {
+        let id = self.active_personality_id.clone().ok_or_else(|| anyhow::anyhow!("select a personality before reviewing training examples"))?;
+        let mut updated = self.personality_profiles.iter().find(|p| p.profile_id == id).cloned().ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
+        let example = updated.conversation_examples.get_mut(index).ok_or_else(|| anyhow::anyhow!("personality example index is out of range"))?;
+        example.training_approved = approved;
+        replace_personality_profile(&self.personality_data_dir, &updated).map_err(|error| anyhow::anyhow!(error))?;
+        if let Some(current) = self.personality_profiles.iter_mut().find(|p| p.profile_id == id) { *current = updated; }
+        Ok(())
+    }
+
+    /// Export only explicitly approved dialogue examples as Dragon SFT JSONL.
+    /// Each conversation thread remains a single source for split isolation.
+    pub fn export_approved_personality_examples(&self, output_path: impl AsRef<Path>) -> Result<usize> {
+        let id = self.active_personality_id.as_deref().ok_or_else(|| anyhow::anyhow!("select a personality before exporting examples"))?;
+        let profile = self.personality_profiles.iter().find(|p| p.profile_id == id).ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
+        let mut lines = Vec::new();
+        for example in profile.conversation_examples.iter().filter(|example| example.training_approved) {
+            let Some(response) = example.turns.last().filter(|turn| turn.speaker == "character") else { continue };
+            let history = &example.turns[..example.turns.len().saturating_sub(1)];
+            if !history.iter().any(|turn| turn.speaker == "user") || response.text.trim().is_empty() { continue; }
+            let dialogue = history.iter().map(|turn| {
+                let speaker = if turn.speaker == "user" { "User" } else { "Character" };
+                format!("{speaker}: {}", turn.text)
+            }).collect::<Vec<_>>().join("\\n");
+            let instruction = format!("You are speaking as {}. Follow these character instructions.\\n{}\\n{}\\n\\nConversation:\\n{}\\n\\nRespond as {}.", profile.name, profile.core_instructions, profile.writing_instructions, dialogue, profile.name);
+            let record = serde_json::json!({
+                "instruction": instruction, "response": response.text,
+                "source_id": format!("personality:{}:{}", profile.profile_id, example.thread_id),
+                "source": format!("Dragon personality profile: {}", profile.name),
+                "license": "User-provided conversation; verify usage rights before training",
+                "contains_private_data": profile.contains_private_data
+            });
+            lines.push(serde_json::to_string(&record)?);
+        }
+        anyhow::ensure!(!lines.is_empty(), "there are no approved dialogue examples to export");
+        let output_path = output_path.as_ref();
+        let parent = output_path.parent().filter(|path| !path.as_os_str().is_empty()).ok_or_else(|| anyhow::anyhow!("export path must include a parent directory"))?;
+        std::fs::create_dir_all(parent).with_context(|| format!("could not create {}", parent.display()))?;
+        let temp = parent.join(format!(".personality-export-{}.tmp", Uuid::new_v4()));
+        let bytes = lines.join("\\n") + "\\n";
+        std::fs::write(&temp, bytes).with_context(|| format!("could not write {}", temp.display()))?;
+        if let Err(error) = std::fs::rename(&temp, output_path) { let _ = std::fs::remove_file(&temp); return Err(error).with_context(|| format!("could not finalize {}", output_path.display())); }
+        Ok(lines.len())
+    }
     pub fn set_active_personality(&mut self, id: Option<&str>) -> Result<()> {
         if let Some(id) = id {
             anyhow::ensure!(self.personality_profiles.iter().any(|p| p.profile_id == id), "selected personality profile is unavailable");
