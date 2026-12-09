@@ -791,7 +791,114 @@ impl DragonApp {
         }
     }
 
+    /// Simplified training landing page. Normal intake starts with drag-and-drop;
+    /// provenance, mapping and recovery controls remain available under Advanced.
     fn training_page(&mut self, ui: &mut egui::Ui) {
+        let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
+        let mut accepted = Vec::new();
+        let mut structured = Vec::new();
+        let mut errors = Vec::new();
+        for file in dropped {
+            let Some(path) = file.path else { continue };
+            let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
+            if extension.eq_ignore_ascii_case("json") || extension.eq_ignore_ascii_case("jsonl") {
+                if path.is_file() { structured.push(path); }
+                else { errors.push(format!("{} is not a regular JSON file", path.display())); }
+            } else {
+                match collect_supported_text_files(std::slice::from_ref(&path)) {
+                    Ok(paths) => accepted.extend(paths),
+                    Err(error) => errors.push(format!("{}: {error}", path.display())),
+                }
+            }
+        }
+        if !accepted.is_empty() {
+            let mut known = self.dataset_source_paths.split(';').map(str::trim)
+                .filter(|value| !value.is_empty()).map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>();
+            for path in &accepted { known.insert(path.display().to_string()); }
+            self.dataset_source_paths = known.into_iter().collect::<Vec<_>>().join("; ");
+            self.dataset_training_approved = false;
+            self.dataset_status = Some(format!("{} text file(s) added. Open Advanced only if you need to adjust provenance or preparation settings.", accepted.len()));
+        }
+        if let Some(path) = structured.first() {
+            self.sft_input_jsonl = path.display().to_string();
+            if self.sft_json_source.trim().is_empty() {
+                self.sft_json_source = path.file_name().and_then(|n| n.to_str()).unwrap_or("User-provided dataset").to_owned();
+            }
+            if self.sft_json_license.trim().is_empty() {
+                self.sft_json_license = "User-provided — verify usage rights before training".into();
+            }
+            self.sft_json_preview = None;
+            self.sft_training_approved = false;
+            self.dataset_status = Some(format!("Structured dataset received: {}. JSON/JSONL is routed to supervised training; review source rights and preview before approval.", path.display()));
+        }
+        if !errors.is_empty() {
+            self.dataset_status = Some(format!("Some dropped items could not be imported: {}", errors.join(" | ")));
+        }
+
+        ui.heading("Train Dragon");
+        ui.label("Drop your training files or a folder below. Dragon keeps the originals in place and prepares local training data.");
+        let hovering = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
+        let frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(22.0));
+        frame.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(150.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space(16.0);
+                ui.heading(if hovering { "Release to add training data" } else { "Drag & drop training data here" });
+                ui.label("Text: .txt, .md, .csv and folders");
+                ui.label("Structured: .json and .jsonl instruction, Q&A, chat, or knowledge records");
+                ui.label("Imports stay local. Dragon previews and checks data before any training begins.");
+                ui.add_space(16.0);
+            });
+        });
+        if let Some(status) = &self.dataset_status {
+            ui.add_space(8.0);
+            ui.label(status);
+        }
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.heading("Training progress");
+            ui.label(&self.training_status);
+            if let Some(metrics) = &self.training_progress {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Step {}", metrics.optimizer_step));
+                    ui.label(format!("Loss {:.4}", metrics.training_loss));
+                    ui.label(format!("{:.1} tokens/sec", metrics.tokens_per_second));
+                });
+            }
+            if self.training_job.is_some() {
+                ui.horizontal(|ui| {
+                    if self.training_paused {
+                        if ui.button("Resume").clicked() {
+                            if let Some(job) = &self.training_job { job.resume(); }
+                            self.training_paused = false;
+                        }
+                    } else if ui.button("Pause").clicked() {
+                        if let Some(job) = &self.training_job { job.pause(); }
+                        self.training_paused = true;
+                    }
+                    if ui.button("Stop and save").clicked() {
+                        if let Some(job) = &self.training_job { job.stop(); }
+                    }
+                });
+            }
+            if self.training_candidate.is_some() && ui.button("Promote evaluated candidate to Assistant").clicked() {
+                if let Some(candidate) = self.training_candidate.clone() {
+                    if let Ok(paths) = AppPaths::discover() {
+                        let active = paths.data.join("models").join("active");
+                        match promote_candidate(&candidate, &active) {
+                            Ok(_) => { self.training_candidate = None; self.training_status = "Evaluated candidate promoted. Restart Dragon to load it.".into(); }
+                            Err(error) => self.training_status = format!("Promotion failed: {error}"),
+                        }
+                    }
+                }
+            }
+        });
+        ui.collapsing("Advanced training controls", |ui| self.training_advanced_page(ui));
+    }
+
+    fn training_advanced_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Dragon Model Training");
         ui.label("Prepare a local, provenance-tracked text corpus. Source data stays on this device.");
 
@@ -804,7 +911,7 @@ impl DragonApp {
             let mut instruction_files = Vec::new();
             let mut import_errors = Vec::new();
             for path in &dropped_paths {
-                if path.is_file() && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl")) {
+                if path.is_file() && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("json")) {
                     instruction_files.push(path.clone());
                 } else {
                     match collect_supported_text_files(std::slice::from_ref(path)) {
