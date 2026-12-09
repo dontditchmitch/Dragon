@@ -213,7 +213,7 @@ pub fn prepare_json_instruction_dataset(
                 contains_private_data,
             };
             serde_json::to_writer(&mut file, &normalized).map_err(|e| e.to_string())?;
-            file.write_all(b"\\n").map_err(|e| e.to_string())?;
+            file.write_all(b"\n").map_err(|e| e.to_string())?;
         }
         file.sync_all().map_err(|e| e.to_string())?;
         prepare_instruction_dataset(&InstructionDatasetRequest {
@@ -243,6 +243,24 @@ pub fn prepare_json_instruction_dataset(
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "unknown").unwrap();
         assert_eq!(preview.records.len(), 1); assert_eq!(preview.records[0].kind, JsonDatasetKind::Conversation); let _=fs::remove_file(p);
     }
+    #[test] fn prepares_json_into_existing_provenance_aware_sft_splits() {
+        let root = std::env::temp_dir().join(format!("dragon-json-sft-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("examples.json");
+        let values: Vec<Value> = (0..120).map(|i| serde_json::json!({
+            "instruction": format!("Question {i}"), "response": format!("Answer {i}"),
+            "source_id": format!("document-{i}"), "source": "fixture"
+        })).collect();
+        fs::write(&input, serde_json::to_vec(&values).unwrap()).unwrap();
+        let original = fs::read(&input).unwrap();
+        let output = root.join("prepared");
+        let summary = prepare_json_instruction_dataset(&input, &output, "fixture", "en", "fixture", "CC0", false, false, &JsonFieldMapping::defaults()).unwrap();
+        assert_eq!(summary.records_total, 120);
+        assert_eq!(fs::read(&input).unwrap(), original);
+        assert!(output.join("train.jsonl").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test] fn rejects_deeply_nested_json() {
         let p = fixture("json-depth", &format!("{}0{}", "[".repeat(MAX_JSON_DEPTH+2), "]".repeat(MAX_JSON_DEPTH+2)));
         assert!(preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "unknown").is_err()); let _=fs::remove_file(p);
