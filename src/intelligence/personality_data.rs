@@ -1,0 +1,242 @@
+//! Character personality profiles enriched by reviewed conversation history.
+//!
+//! Imports Dexie conversation exports without carrying UI metadata, avatars,
+//! embedded media, or narrator-only messages into Dragon's learning data.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
+
+const MAX_PROFILES: usize = 500;
+const MAX_THREADS: usize = 10_000;
+const MAX_MESSAGES: usize = 100_000;
+const MAX_MESSAGE_CHARS: usize = 32_000;
+const MAX_EXAMPLES_PER_PROFILE: usize = 2_000;
+const MAX_CONTEXT_TURNS: usize = 6;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PersonalityTurn {
+    pub speaker: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PersonalityExample {
+    pub thread_id: String,
+    pub thread_name: String,
+    pub turns: Vec<PersonalityTurn>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PersonalityProfile {
+    pub profile_id: String,
+    pub name: String,
+    pub core_instructions: String,
+    pub writing_instructions: String,
+    pub learned_preferences: Vec<String>,
+    pub conversation_examples: Vec<PersonalityExample>,
+    pub imported_thread_count: usize,
+    pub imported_exchange_count: usize,
+    pub source_format: String,
+    pub contains_private_data: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PersonalityImport {
+    pub profiles: Vec<PersonalityProfile>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalityTrainingExample {
+    pub instruction: String,
+    pub response: String,
+    pub source_id: String,
+}
+
+fn table_rows<'a>(root: &'a Value, name: &str) -> Option<&'a Vec<Value>> {
+    root.get("data")?.get("data")?.as_array()?.iter()
+        .find(|table| table.get("tableName").and_then(Value::as_str) == Some(name))?
+        .get("rows")?.as_array()
+}
+fn id_text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned).or_else(|| value.as_i64().map(|n| n.to_string()))
+}
+fn clean_text(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() || text.chars().count() > MAX_MESSAGE_CHARS { return None; }
+    Some(text.to_owned())
+}
+fn slug(value: &str) -> String {
+    let normalized = value.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>();
+    let compact = normalized.split('-').filter(|part| !part.is_empty()).take(6).collect::<Vec<_>>().join("-");
+    if compact.is_empty() { "character".into() } else { compact }
+}
+
+/// Detect and parse the Dexie JSON export format used by the supplied
+/// conversation archive. Unknown formats return Ok(None), not a false match.
+pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, String> {
+    if root.get("formatName").and_then(Value::as_str) != Some("dexie") { return Ok(None); }
+    if root.get("formatVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("unsupported Dexie export format version".into());
+    }
+    let characters = table_rows(root, "characters").ok_or("Dexie export is missing the characters table")?;
+    let threads = table_rows(root, "threads").ok_or("Dexie export is missing the threads table")?;
+    let messages = table_rows(root, "messages").ok_or("Dexie export is missing the messages table")?;
+    if characters.len() > MAX_PROFILES || threads.len() > MAX_THREADS || messages.len() > MAX_MESSAGES {
+        return Err("Dexie export exceeds Dragon's profile, thread, or message safety limit".into());
+    }
+    let mut profiles = BTreeMap::<String, PersonalityProfile>::new();
+    for character in characters {
+        let Some(id) = character.get("id").and_then(id_text) else { continue };
+        let name = clean_text(character.get("name")).unwrap_or_else(|| format!("Character {id}"));
+        let core = clean_text(character.get("roleInstruction")).unwrap_or_default();
+        let writing = clean_text(character.get("generalWritingInstructions")).unwrap_or_default();
+        profiles.insert(id.clone(), PersonalityProfile {
+            profile_id: id, name, core_instructions: core, writing_instructions: writing,
+            learned_preferences: Vec::new(), conversation_examples: Vec::new(),
+            imported_thread_count: 0, imported_exchange_count: 0,
+            source_format: "Dexie conversation export v1".into(), contains_private_data: true,
+        });
+    }
+    let thread_map: BTreeMap<String, (&Value, String)> = threads.iter().filter_map(|thread| {
+        let id = thread.get("id").and_then(id_text)?;
+        let character = thread.get("characterId").and_then(id_text)?;
+        Some((id, (thread, character)))
+    }).collect();
+    let mut messages_by_thread = BTreeMap::<String, Vec<&Value>>::new();
+    for message in messages {
+        let Some(thread_id) = message.get("threadId").and_then(id_text) else { continue };
+        messages_by_thread.entry(thread_id).or_default().push(message);
+    }
+    let mut warnings = Vec::new();
+    for (thread_id, mut thread_messages) in messages_by_thread {
+        let Some((thread, character_id)) = thread_map.get(&thread_id) else {
+            warnings.push(format!("Skipped messages for unknown thread {thread_id}"));
+            continue;
+        };
+        let Some(profile) = profiles.get_mut(character_id) else { continue };
+        thread_messages.sort_by_key(|message| message.get("order").and_then(Value::as_i64).unwrap_or(i64::MAX));
+        let thread_name = clean_text(thread.get("name")).unwrap_or_else(|| format!("Conversation {thread_id}"));
+        let mut turns = Vec::new();
+        for message in thread_messages {
+            let author = message.get("characterId").and_then(id_text).unwrap_or_default();
+            // -1 is the human participant; the character's own database ID is
+            // the assistant. Other IDs are narrator/system/auxiliary messages.
+            let speaker = if author == "-1" { "user" }
+                else if author == *character_id { "character" }
+                else { continue };
+            if message.get("hiddenFrom").and_then(Value::as_array)
+                .is_some_and(|hidden| hidden.iter().any(|v| v.as_str() == Some("ai"))) { continue; }
+            let Some(text) = clean_text(message.get("message")) else { continue };
+            turns.push(PersonalityTurn { speaker: speaker.into(), text });
+        }
+        if turns.iter().any(|turn| turn.speaker == "user") {
+            profile.imported_thread_count += 1;
+        }
+        for index in 0..turns.len() {
+            if turns[index].speaker != "character" || index == 0 || turns[index - 1].speaker != "user" { continue; }
+            if profile.conversation_examples.len() >= MAX_EXAMPLES_PER_PROFILE { break; }
+            let start = index.saturating_sub(MAX_CONTEXT_TURNS);
+            let context = &turns[start..index];
+            let history = context.iter().map(|turn| format!("{}: {}", turn.speaker, turn.text))
+                .collect::<Vec<_>>().join("\n");
+            let instruction = format!(
+                "Follow this character profile and respond in character.\n\nCharacter: {}\n{}\n{}\n\nRecent conversation:\n{}\n\nUser: {}",
+                profile.name, profile.core_instructions,
+                if profile.writing_instructions.is_empty() { String::new() } else { format!("Writing instructions: {}", profile.writing_instructions) },
+                history, turns[index - 1].text
+            );
+            profile.conversation_examples.push(PersonalityExample {
+                thread_id: thread_id.clone(), thread_name: thread_name.clone(),
+                turns: context.iter().cloned().chain(std::iter::once(turns[index].clone())).collect(),
+            });
+            profile.imported_exchange_count += 1;
+            let _ = instruction;
+        }
+    }
+    if profiles.is_empty() { return Err("Dexie export contains no usable character profiles".into()); }
+    Ok(Some(PersonalityImport { profiles: profiles.into_values().collect(), warnings }))
+}
+
+/// Convert imported conversation examples into response-only SFT records.
+/// This preserves the character's source personality instructions in every
+/// prompt and keeps dialogue context within its original conversation thread.
+pub fn to_training_examples(import: &PersonalityImport) -> Vec<PersonalityTrainingExample> {
+    let mut result = Vec::new();
+    for profile in &import.profiles {
+        for example in &profile.conversation_examples {
+            let Some(response) = example.turns.last().filter(|turn| turn.speaker == "character") else { continue };
+            let history = &example.turns[..example.turns.len().saturating_sub(1)];
+            let dialogue = history.iter().map(|turn| format!("{}: {}", turn.speaker, turn.text))
+                .collect::<Vec<_>>().join("\n");
+            result.push(PersonalityTrainingExample {
+                instruction: format!("Character: {}\n{}\n{}\n\nConversation:\n{}\n\nRespond as {}.",
+                    profile.name, profile.core_instructions, profile.writing_instructions, dialogue, profile.name),
+                response: response.text.clone(),
+                source_id: format!("dexie:{}:{}", profile.profile_id, example.thread_id),
+            });
+        }
+    }
+    result
+}
+
+/// Store an explicitly approved profile atomically under Dragon's personality
+/// data directory. Existing profiles are replaced only when IDs match.
+pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[PersonalityProfile]) -> Result<Vec<PathBuf>, String> {
+    let root = data_dir.as_ref().join("personality").join("profiles");
+    fs::create_dir_all(&root).map_err(|e| format!("could not create personality profile directory: {e}"))?;
+    let mut saved = Vec::new();
+    for profile in profiles {
+        let filename = format!("{}-{}.json", slug(&profile.name), slug(&profile.profile_id));
+        let path = root.join(filename);
+        let temp = root.join(format!(".{}.{}.tmp", slug(&profile.profile_id), uuid::Uuid::new_v4()));
+        let bytes = serde_json::to_vec_pretty(profile).map_err(|e| e.to_string())?;
+        fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+        if let Err(error) = fs::rename(&temp, &path) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("could not finalize personality profile {}: {error}", profile.name));
+        }
+        saved.push(path);
+    }
+    Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Value {
+        serde_json::json!({
+            "formatName":"dexie","formatVersion":1,"data":{"data":[
+                {"tableName":"characters","rows":[{"id":4,"name":"Angela","roleInstruction":"Be precise and cordial.","generalWritingInstructions":"Stay in character.","avatar":{"url":"data:image/jpeg;base64,ignored"}}]},
+                {"tableName":"threads","rows":[{"id":9,"name":"Early Arrival","characterId":4}]},
+                {"tableName":"messages","rows":[
+                    {"id":1,"threadId":9,"characterId":-2,"order":0,"message":"Ignore this tip","hiddenFrom":["ai"]},
+                    {"id":2,"threadId":9,"characterId":-1,"order":1,"message":"Hello","hiddenFrom":[]},
+                    {"id":3,"threadId":9,"characterId":4,"order":2,"message":"*She smiles.* Hello there.","hiddenFrom":[]},
+                    {"id":4,"threadId":9,"characterId":-1,"order":3,"message":"How are you?","hiddenFrom":[]},
+                    {"id":5,"threadId":9,"characterId":4,"order":4,"message":"Quite well.","hiddenFrom":[]}
+                ]}
+            ]}
+        })
+    }
+    #[test]
+    fn imports_character_and_associated_dialogue() {
+        let imported = import_dexie_export(&fixture()).unwrap().unwrap();
+        assert_eq!(imported.profiles.len(), 1);
+        let profile = &imported.profiles[0];
+        assert_eq!(profile.name, "Angela");
+        assert_eq!(profile.imported_thread_count, 1);
+        assert_eq!(profile.imported_exchange_count, 2);
+        assert_eq!(profile.core_instructions, "Be precise and cordial.");
+        assert!(profile.conversation_examples.iter().all(|e| !e.turns.iter().any(|t| t.text.contains("Ignore this tip"))));
+        assert_eq!(to_training_examples(&imported).len(), 2);
+    }
+    #[test]
+    fn ignores_non_dexie_json() { assert!(import_dexie_export(&serde_json::json!({"records":[]})).unwrap().is_none()); }
+    #[test]
+    fn rejects_unsupported_version() {
+        let mut value=fixture(); value["formatVersion"]=serde_json::json!(99);
+        assert!(import_dexie_export(&value).is_err());
+    }
+}
