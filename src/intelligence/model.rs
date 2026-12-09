@@ -858,6 +858,34 @@ mod tests {
     }
 
     #[test]
+    fn cached_token_logits_match_full_context_logits_at_every_position() {
+        let model = DecoderModel::new(small_config(), 123).unwrap();
+        let tokens = [1_u32, 7, 3, 11, 5, 2];
+        let mut caches = model.new_kv_cache();
+
+        for (position, token) in tokens.iter().copied().enumerate() {
+            let cached = model.forward_cached_token(token, position, &mut caches).unwrap();
+            let full = model.forward_last(&tokens[..=position], 0).unwrap();
+            assert_eq!(cached.len(), full.len());
+            for (index, (left, right)) in cached.iter().zip(full.iter()).enumerate() {
+                assert!(
+                    (left - right).abs() < 2e-5,
+                    "cached/full mismatch at position {position}, logit {index}: {left} vs {right}"
+                );
+            }
+            assert!(caches.iter().all(|cache| cache.len() == position + 1));
+        }
+    }
+
+    #[test]
+    fn cached_token_rejects_skipped_positions_without_mutating_cache() {
+        let model = DecoderModel::new(small_config(), 124).unwrap();
+        let mut caches = model.new_kv_cache();
+        assert!(model.forward_cached_token(1, 1, &mut caches).is_err());
+        assert!(caches.iter().all(|cache| cache.is_empty()));
+    }
+
+    #[test]
     fn greedy_generation_returns_a_valid_vocabulary_id() {
         let model = DecoderModel::new(small_config(), 13).unwrap();
         let token = model.greedy_next_token(&[1, 2, 3], 0).unwrap();
