@@ -425,6 +425,9 @@ pub fn prepare_json_instruction_dataset(
         return Err("JSON training requires an explicit source name and license/terms".into());
     }
     let preview = preview_json_dataset(input.as_ref(), mapping, source, license).map_err(|e| e.to_string())?;
+    if preview.records.is_empty() {
+        return Err("the file contains personality data but no supervised dialogue examples; import the personality profile without preparing an SFT dataset".into());
+    }
     if preview.records.iter().any(|r| r.license.trim().is_empty() || r.source.trim().is_empty()) {
         return Err("every imported record must have source and license provenance".into());
     }
