@@ -284,6 +284,87 @@ impl Engine {
     }
 
 
+    pub fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    pub fn configure_generation(&self, options: GenerationOptions) -> Result<()> {
+        self.model.configure_generation(options.validate()?)
+    }
+
+    /// Queue a request. Fails immediately, without blocking the UI, when the
+    /// queue is full or the worker has stopped.
+    pub fn submit(&mut self, request: GenerationRequest) -> Result<u64> {
+        let id = self.next_id;
+        match self.jobs.try_send(Job { id, request }) {
+            Ok(()) => {
+                self.next_id += 1;
+                Ok(id)
+            }
+            Err(TrySendError::Full(_)) => bail!("the assistant is busy; try again in a moment"),
+            Err(TrySendError::Disconnected(_)) => bail!("the inference worker has stopped"),
+        }
+    }
+
+    /// Collect every event that has arrived, without blocking.
+    pub fn poll(&self) -> Vec<Event> {
+        self.events.try_iter().collect()
+    }
+}
+
+/// The Assistant page's conversation: persisted history plus at most one
+/// request in flight.
+pub struct Assistant {
+    engine: Engine,
+    conversation: Uuid,
+    origin: Uuid,
+    pub messages: Vec<ChatMessage>,
+    pub input: String,
+    pub notice: Option<String>,
+    pending: Option<u64>,
+    /// Cancellation flag of the request currently in flight, if any.
+    current_cancel: Option<CancelToken>,
+    /// Latest complete partial-response snapshot from the active generation.
+    streaming_reply: String,
+    personality_data_dir: PathBuf,
+    personality_profiles: Vec<PersonalityProfile>,
+    active_personality_id: Option<String>,
+    learning_proposal: Option<PersonalityExample>,
+}
+
+impl Assistant {
+    pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>, data_dir: impl AsRef<Path>) -> Result<Self> {
+        let engine = Engine::start(model)?;
+        let personality_data_dir = data_dir.as_ref().to_path_buf();
+        let personality_profiles = load_personality_profiles(&personality_data_dir).map_err(|error| anyhow::anyhow!(error))?;
+        let conversation = match database.latest_conversation()? {
+            Some(id) => id,
+            None => database.create_conversation("Conversation")?,
+        };
+        let messages = database
+            .load_messages(conversation, HISTORY_LIMIT)?
+            .into_iter()
+            .filter_map(|(role, content)| {
+                ChatRole::parse(&role).map(|role| ChatMessage { role, content })
+            })
+            .collect();
+        Ok(Self {
+            engine,
+            conversation,
+            origin,
+            messages,
+            input: String::new(),
+            notice: None,
+            pending: None,
+            current_cancel: None,
+            streaming_reply: String::new(),
+            personality_data_dir,
+            personality_profiles,
+            active_personality_id: None,
+            learning_proposal: None,
+        })
+    }
+
     pub fn personality_profiles(&self) -> &[PersonalityProfile] { &self.personality_profiles }
     pub fn active_personality_id(&self) -> Option<&str> { self.active_personality_id.as_deref() }
     pub fn active_personality_name(&self) -> Option<&str> {
@@ -389,87 +470,6 @@ impl Engine {
         self.reload_personality_profiles(dir)?;
         self.learning_proposal = None;
         Ok(())
-    }
-
-    pub fn model_name(&self) -> &str {
-        &self.model_name
-    }
-
-    pub fn configure_generation(&self, options: GenerationOptions) -> Result<()> {
-        self.model.configure_generation(options.validate()?)
-    }
-
-    /// Queue a request. Fails immediately, without blocking the UI, when the
-    /// queue is full or the worker has stopped.
-    pub fn submit(&mut self, request: GenerationRequest) -> Result<u64> {
-        let id = self.next_id;
-        match self.jobs.try_send(Job { id, request }) {
-            Ok(()) => {
-                self.next_id += 1;
-                Ok(id)
-            }
-            Err(TrySendError::Full(_)) => bail!("the assistant is busy; try again in a moment"),
-            Err(TrySendError::Disconnected(_)) => bail!("the inference worker has stopped"),
-        }
-    }
-
-    /// Collect every event that has arrived, without blocking.
-    pub fn poll(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
-    }
-}
-
-/// The Assistant page's conversation: persisted history plus at most one
-/// request in flight.
-pub struct Assistant {
-    engine: Engine,
-    conversation: Uuid,
-    origin: Uuid,
-    pub messages: Vec<ChatMessage>,
-    pub input: String,
-    pub notice: Option<String>,
-    pending: Option<u64>,
-    /// Cancellation flag of the request currently in flight, if any.
-    current_cancel: Option<CancelToken>,
-    /// Latest complete partial-response snapshot from the active generation.
-    streaming_reply: String,
-    personality_data_dir: PathBuf,
-    personality_profiles: Vec<PersonalityProfile>,
-    active_personality_id: Option<String>,
-    learning_proposal: Option<PersonalityExample>,
-}
-
-impl Assistant {
-    pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>, data_dir: impl AsRef<Path>) -> Result<Self> {
-        let engine = Engine::start(model)?;
-        let personality_data_dir = data_dir.as_ref().to_path_buf();
-        let personality_profiles = load_personality_profiles(&personality_data_dir).map_err(|error| anyhow::anyhow!(error))?;
-        let conversation = match database.latest_conversation()? {
-            Some(id) => id,
-            None => database.create_conversation("Conversation")?,
-        };
-        let messages = database
-            .load_messages(conversation, HISTORY_LIMIT)?
-            .into_iter()
-            .filter_map(|(role, content)| {
-                ChatRole::parse(&role).map(|role| ChatMessage { role, content })
-            })
-            .collect();
-        Ok(Self {
-            engine,
-            conversation,
-            origin,
-            messages,
-            input: String::new(),
-            notice: None,
-            pending: None,
-            current_cancel: None,
-            streaming_reply: String::new(),
-            personality_data_dir,
-            personality_profiles,
-            active_personality_id: None,
-            learning_proposal: None,
-        })
     }
 
     pub fn model_name(&self) -> &str {
