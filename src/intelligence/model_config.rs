@@ -44,12 +44,35 @@ impl fmt::Display for ModelConfigError {
                 write!(f, "hidden_size must be divisible by num_attention_heads")
             }
             Self::OddHeadDimension => write!(f, "rotary attention requires an even head dimension"),
-            Self::VocabularyTooSmall => write!(f, "vocab_size must include all 256 byte tokens"),
+            Self::VocabularyTooSmall => write!(f, "vocab_size must include all 256 byte tokens"),\n            Self::SizeOverflow => write!(f, "model memory or parameter estimate overflowed"),\n            Self::InvalidMemoryDimensions => write!(f, "batch and sequence sizes must be non-zero and cached context must fit the model context"),
         }
     }
 }
 
 impl std::error::Error for ModelConfigError {}
+
+/// Approximate f32 memory requirements for planning a model run.
+/// Activation storage is a conservative planning estimate, not an allocator guarantee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelMemoryEstimate {
+    pub parameter_bytes: u64,
+    pub gradient_bytes: u64,
+    pub optimizer_state_bytes: u64,
+    pub kv_cache_bytes: u64,
+    pub activation_bytes: u64,
+}
+
+impl ModelMemoryEstimate {
+    pub fn inference_bytes(self) -> Option<u64> {
+        self.parameter_bytes.checked_add(self.kv_cache_bytes)
+    }
+
+    pub fn training_bytes(self) -> Option<u64> {
+        self.parameter_bytes.checked_add(self.gradient_bytes)?
+            .checked_add(self.optimizer_state_bytes)?
+            .checked_add(self.activation_bytes)
+    }
+}
 
 impl ModelConfig {
     pub fn validate(&self) -> Result<(), ModelConfigError> {
@@ -89,12 +112,53 @@ impl ModelConfig {
         let intermediate = self.intermediate_size as u64;
         let layers = self.num_layers as u64;
 
-        let embeddings = vocab.checked_mul(hidden).expect("validated model size overflow");
-        let attention = 4_u64.checked_mul(hidden * hidden).expect("attention size overflow");
-        let swiglu = 3_u64.checked_mul(hidden * intermediate).expect("feed-forward size overflow");
-        let norms = 2 * hidden;
-        let per_layer = attention + swiglu + norms;
-        Ok(embeddings + layers * per_layer + hidden)
+        let embeddings = vocab.checked_mul(hidden).ok_or(ModelConfigError::SizeOverflow)?;
+        let hidden_squared = hidden.checked_mul(hidden).ok_or(ModelConfigError::SizeOverflow)?;
+        let hidden_intermediate = hidden.checked_mul(intermediate).ok_or(ModelConfigError::SizeOverflow)?;
+        let attention = 4_u64.checked_mul(hidden_squared).ok_or(ModelConfigError::SizeOverflow)?;
+        let swiglu = 3_u64.checked_mul(hidden_intermediate).ok_or(ModelConfigError::SizeOverflow)?;
+        let norms = 2_u64.checked_mul(hidden).ok_or(ModelConfigError::SizeOverflow)?;
+        let per_layer = attention.checked_add(swiglu).and_then(|v| v.checked_add(norms))
+            .ok_or(ModelConfigError::SizeOverflow)?;
+        embeddings.checked_add(layers.checked_mul(per_layer).ok_or(ModelConfigError::SizeOverflow)?)
+            .and_then(|v| v.checked_add(hidden)).ok_or(ModelConfigError::SizeOverflow)
+    }
+
+    /// Estimate memory for f32 inference and training at the requested batch,
+    /// sequence and cached-context sizes. Training includes weights, gradients,
+    /// Adam first/second moments, and a planning allowance of 8 hidden-state
+    /// tensors per layer/token. Allocator overhead and temporary matmul buffers
+    /// are not included, so callers should retain additional headroom.
+    pub fn estimate_memory(
+        &self, batch_size: usize, sequence_length: usize, cached_context: usize,
+    ) -> Result<ModelMemoryEstimate, ModelConfigError> {
+        self.validate()?;
+        if batch_size == 0 || sequence_length == 0 || cached_context > self.context_length {
+            return Err(ModelConfigError::InvalidMemoryDimensions);
+        }
+        let parameters = self.estimated_parameters()?;
+        let bytes = |count: u64| count.checked_mul(4).ok_or(ModelConfigError::SizeOverflow);
+        let parameter_bytes = bytes(parameters)?;
+        let gradient_bytes = parameter_bytes;
+        let optimizer_state_bytes = parameter_bytes.checked_mul(2).ok_or(ModelConfigError::SizeOverflow)?;
+        let batch = u64::try_from(batch_size).map_err(|_| ModelConfigError::SizeOverflow)?;
+        let sequence = u64::try_from(sequence_length).map_err(|_| ModelConfigError::SizeOverflow)?;
+        let cached = u64::try_from(cached_context).map_err(|_| ModelConfigError::SizeOverflow)?;
+        let layers = self.num_layers as u64;
+        let hidden = self.hidden_size as u64;
+        let kv_elements = batch.checked_mul(layers).and_then(|v| v.checked_mul(cached))
+            .and_then(|v| v.checked_mul(hidden)).and_then(|v| v.checked_mul(2))
+            .ok_or(ModelConfigError::SizeOverflow)?;
+        let activation_elements = batch.checked_mul(sequence).and_then(|v| v.checked_mul(layers))
+            .and_then(|v| v.checked_mul(hidden)).and_then(|v| v.checked_mul(8))
+            .ok_or(ModelConfigError::SizeOverflow)?;
+        Ok(ModelMemoryEstimate {
+            parameter_bytes,
+            gradient_bytes,
+            optimizer_state_bytes,
+            kv_cache_bytes: bytes(kv_elements)?,
+            activation_bytes: bytes(activation_elements)?,
+        })
     }
 }
 
