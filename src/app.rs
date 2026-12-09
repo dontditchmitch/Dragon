@@ -447,7 +447,8 @@ impl DragonApp {
                         for (index, example) in profile.conversation_examples.iter().enumerate() {
                             ui.group(|ui| {
                                 let mut enabled = example.training_approved;
-                                if ui.checkbox(&mut enabled, format!("{} — {}", if enabled { "Approved" } else { "Review" }, example.thread_name)).changed() {
+                                let approval_label = if enabled { "Approved" } else { "Review" };
+                                if ui.checkbox(&mut enabled, format!("{} — {}", approval_label, example.thread_name)).changed() {
                                     changes.push((index, enabled));
                                 }
                                 ui.label(format!("{} dialogue turns · source thread {}", example.turns.len(), example.thread_id));
