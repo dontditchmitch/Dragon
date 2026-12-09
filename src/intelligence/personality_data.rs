@@ -240,9 +240,13 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
                         merged.conversation_examples.push(example.clone());
                     }
                 }
-                merged.imported_thread_count = merged.conversation_examples.iter()
-                    .map(|example| example.thread_id.as_str())
-                    .collect::<std::collections::BTreeSet<_>>().len();
+                merged.imported_thread_count = if merged.conversation_threads.is_empty() {
+                    merged.conversation_examples.iter()
+                        .map(|example| example.thread_id.as_str())
+                        .collect::<std::collections::BTreeSet<_>>().len()
+                } else {
+                    merged.conversation_threads.len()
+                };
                 merged.imported_exchange_count = merged.conversation_examples.len();
                 if merged.core_instructions.is_empty() { merged.core_instructions = existing.core_instructions; }
                 if merged.writing_instructions.is_empty() { merged.writing_instructions = existing.writing_instructions; }
@@ -349,6 +353,11 @@ mod tests {
         assert_eq!(profile.name, "Angela");
         assert_eq!(profile.imported_thread_count, 1);
         assert_eq!(profile.imported_exchange_count, 2);
+        assert_eq!(profile.conversation_threads.len(), 1);
+        assert_eq!(profile.conversation_threads[0].thread_name, "Early Arrival");
+        assert_eq!(profile.conversation_threads[0].turns.len(), 4);
+        assert_eq!(profile.conversation_threads[0].turns[0].text, "Hello");
+        assert_eq!(profile.conversation_threads[0].turns[3].text, "Quite well.");
         assert_eq!(profile.core_instructions, "Be precise and cordial.");
         assert!(profile.conversation_examples.iter().all(|e| !e.turns.iter().any(|t| t.text.contains("Ignore this tip"))));
         assert!(profile.conversation_examples.iter().all(|example| !example.training_approved));
