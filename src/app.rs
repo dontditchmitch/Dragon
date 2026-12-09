@@ -785,7 +785,7 @@ impl DragonApp {
             }
         }
         if self.sft_json_preview_job.is_some() {
-            ui.add(egui::ProgressBar::new(0.45).animate(true)
+            ui.add(egui::ProgressBar::new(0.0).animate(true)
                 .desired_width(f32::INFINITY).text("Reading and parsing document — working…"));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -901,7 +901,7 @@ impl DragonApp {
             }
         }
         if self.sft_prepare_job.is_some() {
-            ui.add(egui::ProgressBar::new(0.45).animate(true)
+            ui.add(egui::ProgressBar::new(0.0).animate(true)
                 .desired_width(f32::INFINITY).text("Importing and preparing document — working…"));
         }
         if let Some(status) = &self.sft_prepare_status {
@@ -1170,7 +1170,7 @@ impl DragonApp {
             ui.label(status);
         }
         if self.dataset_job.is_some() {
-            ui.add(egui::ProgressBar::new(0.45).animate(true)
+            ui.add(egui::ProgressBar::new(0.0).animate(true)
                 .desired_width(f32::INFINITY).text("Importing files and preparing corpus — working…"));
         }
         ui.add_space(8.0);
