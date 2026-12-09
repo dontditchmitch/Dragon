@@ -219,10 +219,20 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
         }
         let bytes = serde_json::to_vec_pretty(&merged).map_err(|e| e.to_string())?;
         fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+        let backup = root.join(format!(".{}.{}.bak", slug(&profile.profile_id), uuid::Uuid::new_v4()));
+        let had_existing = path.exists();
+        if had_existing {
+            if let Err(error) = fs::rename(&path, &backup) {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("could not stage existing personality profile {} for replacement: {error}", profile.name));
+            }
+        }
         if let Err(error) = fs::rename(&temp, &path) {
+            if had_existing { let _ = fs::rename(&backup, &path); }
             let _ = fs::remove_file(&temp);
             return Err(format!("could not finalize personality profile {}: {error}", profile.name));
         }
+        if had_existing { let _ = fs::remove_file(&backup); }
         saved.push(path);
     }
     Ok(saved)
