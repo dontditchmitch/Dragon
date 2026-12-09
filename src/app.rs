@@ -784,6 +784,11 @@ impl DragonApp {
                 Err(error) => self.sft_prepare_status = Some(format!("Could not start JSON preview: {error}")),
             }
         }
+        if self.sft_json_preview_job.is_some() {
+            ui.add(egui::ProgressBar::new(0.45).animate(true)
+                .desired_width(f32::INFINITY).text("Reading and parsing document — working…"));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if let Some(preview) = &self.sft_json_preview {
             ui.group(|ui| {
                 let distinct_sources = preview.records.iter()
@@ -894,6 +899,10 @@ impl DragonApp {
                 }
                 Err(error) => self.sft_prepare_status = Some(format!("Could not start instruction dataset preparation: {error}")),
             }
+        }
+        if self.sft_prepare_job.is_some() {
+            ui.add(egui::ProgressBar::new(0.45).animate(true)
+                .desired_width(f32::INFINITY).text("Importing and preparing document — working…"));
         }
         if let Some(status) = &self.sft_prepare_status {
             ui.label(status);
@@ -1159,6 +1168,10 @@ impl DragonApp {
         if let Some(status) = &self.dataset_status {
             ui.add_space(8.0);
             ui.label(status);
+        }
+        if self.dataset_job.is_some() {
+            ui.add(egui::ProgressBar::new(0.45).animate(true)
+                .desired_width(f32::INFINITY).text("Importing files and preparing corpus — working…"));
         }
         ui.add_space(8.0);
         ui.group(|ui| {
@@ -1638,8 +1651,12 @@ impl eframe::App for DragonApp {
         self.poll_sft();
         self.poll_sft_dataset();
         self.poll_dataset_job();
-        if self.dataset_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
-        if self.training_job.is_some() || self.sft_job.is_some() || self.sft_prepare_job.is_some() || self.sft_json_preview_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
+        if self.dataset_job.is_some() || self.sft_prepare_job.is_some() || self.sft_json_preview_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if self.training_job.is_some() || self.sft_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         // Keep the dashboard count derived from the current, expiring peer list.
         self.node.refresh_count();
         // egui only redraws on input; without this, peer counts, discovery status
