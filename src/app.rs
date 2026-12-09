@@ -427,6 +427,67 @@ impl DragonApp {
                 }
             }
 
+            ui.add_space(8.0);
+            ui.collapsing("Review dialogue examples for model training", |ui| {
+                let active = self.assistant.personality_profiles().iter()
+                    .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
+                    .cloned();
+                if let Some(profile) = active {
+                    let approved = profile.conversation_examples.iter().filter(|example| example.training_approved).count();
+                    ui.label(format!("{} examples approved for SFT out of {} saved examples.", approved, profile.conversation_examples.len()));
+                    let mut changes = Vec::new();
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        for (index, example) in profile.conversation_examples.iter().enumerate() {
+                            ui.group(|ui| {
+                                let mut enabled = example.training_approved;
+                                if ui.checkbox(&mut enabled, format!("{} — {}", if enabled { "Approved" } else { "Review" }, example.thread_name)).changed() {
+                                    changes.push((index, enabled));
+                                }
+                                ui.label(format!("{} dialogue turns · source thread {}", example.turns.len(), example.thread_id));
+                                ui.collapsing("Read example", |ui| {
+                                    for turn in &example.turns {
+                                        let who = if turn.speaker == "user" { "User" } else { "Character" };
+                                        ui.label(format!("{who}: {}", turn.text.chars().take(500).collect::<String>()));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    for (index, enabled) in changes {
+                        if let Err(error) = self.assistant.set_personality_example_training_approval(index, enabled) {
+                            self.assistant.notice = Some(format!("Could not update training approval: {error:#}"));
+                        }
+                    }
+                    ui.label("Approval only selects examples for dataset preparation. It does not change Dragon's model weights.");
+                    if ui.button("Export approved examples to SFT").clicked() {
+                        match AppPaths::discover() {
+                            Ok(paths) => {
+                                let output = paths.data.join("datasets").join(format!("personality-{}-approved.jsonl", profile.profile_id));
+                                match self.assistant.export_approved_personality_examples(&output) {
+                                    Ok(count) => {
+                                        self.sft_input_jsonl = output.display().to_string();
+                                        self.sft_json_source = format!("Dragon personality: {}", profile.name);
+                                        self.sft_json_license = "User-provided conversation; verify usage rights before training".into();
+                                        self.sft_json_preview = None;
+                                        self.sft_training_approved = false;
+                                        self.sft_contains_private = profile.contains_private_data;
+                                        self.sft_private_authorized = false;
+                                        self.sft_output_dir = paths.data.join("datasets").join(format!("personality-sft-{}", uuid::Uuid::new_v4())).display().to_string();
+                                        self.page = Page::Training;
+                                        self.assistant.notice = Some(format!("Exported {count} approved examples. Review the SFT preview and source split requirements before preparing training."));
+                                    }
+                                    Err(error) => self.assistant.notice = Some(format!("Could not export approved examples: {error:#}")),
+                                }
+                            }
+                            Err(error) => self.assistant.notice = Some(format!("Could not locate Dragon data directory: {error:#}")),
+                        }
+                    }
+                    if profile.contains_private_data {
+                        ui.label("This profile contains private/personal data. Explicit training authorization is required in the SFT preparation screen.");
+                    }
+                }
+            });
+
             let preferences = self.assistant.personality_profiles().iter()
                 .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
                 .map(|p| p.learned_preferences.clone()).unwrap_or_default();
