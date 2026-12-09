@@ -818,7 +818,56 @@ impl DragonApp {
             for path in &accepted { known.insert(path.display().to_string()); }
             self.dataset_source_paths = known.into_iter().collect::<Vec<_>>().join("; ");
             self.dataset_training_approved = false;
-            self.dataset_status = Some(format!("{} text file(s) added. Open Advanced only if you need to adjust provenance or preparation settings.", accepted.len()));
+            if self.dataset_job.is_none() && self.training_job.is_none() {
+                match AppPaths::discover() {
+                    Ok(paths) => {
+                        let output_dir = paths.data.join("datasets")
+                            .join(format!("drop-{}", uuid::Uuid::new_v4()));
+                        self.dataset_output_dir = output_dir.display().to_string();
+                        let request = DatasetPrepareRequest {
+                            name: self.dataset_name.clone(),
+                            source_description: self.dataset_description.clone(),
+                            license: self.dataset_license.clone(),
+                            language: self.dataset_language.clone(),
+                            collected_on: self.dataset_collected_on.clone(),
+                            contains_private_data: self.dataset_contains_private,
+                            private_data_authorized: self.dataset_private_authorized,
+                            source_files: accepted.clone(),
+                            output_dir: output_dir.clone(),
+                        };
+                        let (sender, receiver) = std::sync::mpsc::channel();
+                        let spawned = std::thread::Builder::new()
+                            .name("dragon-drop-dataset-prepare".into())
+                            .spawn(move || {
+                                let status = match prepare_dataset(&request) {
+                                    Ok(summary) => match evaluate_prepared_dataset(&request.output_dir) {
+                                        Ok(evaluation) => {
+                                            let outcome = if evaluation.training_compatible { "EVALUATION_PASSED" } else { "EVALUATION_BLOCKED" };
+                                            format!("{}: {} unique records from {} source records; {} duplicates removed. Train {} bytes, validation {} bytes, test {} bytes. {} Manifest: {}",
+                                                outcome, evaluation.records_kept, evaluation.records_seen,
+                                                evaluation.duplicates_removed, evaluation.train_bytes,
+                                                evaluation.validation_bytes, evaluation.test_bytes,
+                                                evaluation.warnings.join(" "), summary.manifest_path.display())
+                                        }
+                                        Err(error) => format!("EVALUATION_FAILED: {error}"),
+                                    },
+                                    Err(error) => format!("Dataset preparation failed: {error}"),
+                                };
+                                let _ = sender.send(status);
+                            });
+                        match spawned {
+                            Ok(_) => {
+                                self.dataset_job = Some(receiver);
+                                self.dataset_status = Some(format!("Preparing and checking {} dropped file(s) automatically…", accepted.len()));
+                            }
+                            Err(error) => self.dataset_status = Some(format!("Could not start dataset preparation: {error}")),
+                        }
+                    }
+                    Err(error) => self.dataset_status = Some(format!("Could not locate Dragon's local data directory: {error}")),
+                }
+            } else {
+                self.dataset_status = Some("Files received. Wait for the active training task to finish before preparing another dataset.".into());
+            }
         }
         if let Some(path) = structured.first() {
             self.sft_input_jsonl = path.display().to_string();
@@ -830,7 +879,28 @@ impl DragonApp {
             }
             self.sft_json_preview = None;
             self.sft_training_approved = false;
-            self.dataset_status = Some(format!("Structured dataset received: {}. JSON/JSONL is routed to supervised training; review source rights and preview before approval.", path.display()));
+            if self.sft_json_preview_job.is_none() && self.sft_prepare_job.is_none() {
+                if self.sft_output_dir.trim().is_empty() {
+                    if let Ok(paths) = AppPaths::discover() {
+                        self.sft_output_dir = paths.data.join("datasets")
+                            .join(format!("json-sft-{}", uuid::Uuid::new_v4())).display().to_string();
+                    }
+                }
+                let input = path.clone();
+                let mapping = self.sft_json_mapping.clone();
+                let source = self.sft_json_source.clone();
+                let license = self.sft_json_license.clone();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let spawned = std::thread::Builder::new().name("dragon-drop-json-preview".into()).spawn(move || {
+                    let result = preview_json_dataset(input, &mapping, &source, &license).map_err(|error| error.to_string());
+                    let _ = sender.send(result);
+                });
+                match spawned {
+                    Ok(_) => self.sft_json_preview_job = Some(receiver),
+                    Err(error) => self.sft_prepare_status = Some(format!("Could not preview dropped JSON: {error}")),
+                }
+            }
+            self.dataset_status = Some(format!("Structured dataset received: {}. Dragon is previewing JSON/JSONL automatically. Review its source rights and approve preparation before supervised training.", path.display()));
         }
         if !errors.is_empty() {
             self.dataset_status = Some(format!("Some dropped items could not be imported: {}", errors.join(" | ")));
