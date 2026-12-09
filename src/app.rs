@@ -899,9 +899,27 @@ impl DragonApp {
             ui.label(status);
             if status.starts_with("EVALUATION_PASSED:") {
                 if !self.dataset_training_approved {
-                    if ui.button("Yes — train on this evaluated dataset").clicked() {
+                    if ui.button("Yes — start training on this evaluated dataset").clicked() {
                         self.dataset_training_approved = true;
-                        self.training_status = "Dataset approved. Training can now be started below.".into();
+                        match (AppPaths::discover(), self.training_steps.trim().parse::<u64>().ok().filter(|value| (1..=100_000).contains(value))) {
+                            (Ok(paths), Some(steps)) => {
+                                self.training_candidate = None;
+                                self.training_progress = None;
+                                self.training_validation_loss = None;
+                                self.training_test_loss = None;
+                                self.training_paused = false;
+                                self.training_status = "Training started with the evaluated and approved dataset.".into();
+                                self.training_job = Some(TrainingJob::start(TrainingJobConfig {
+                                    dataset_dir: self.dataset_output_dir.trim().into(),
+                                    runs_dir: paths.data.join("models").join("runs"),
+                                    max_steps: steps,
+                                    seed: 42,
+                                    resume_run: None,
+                                }));
+                            }
+                            (Err(error), _) => self.training_status = format!("Could not start training: {error}"),
+                            (_, None) => self.training_status = "Dataset approved, but training steps must be between 1 and 100,000. Correct the step count and use Start training below.".into(),
+                        }
                     }
                 } else {
                     ui.label("Dataset approved for training. Use Start training below when ready.");
