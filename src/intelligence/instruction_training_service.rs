@@ -59,7 +59,24 @@ fn write(p:&Path,b:&[u8])->Result<(),String>{use std::io::Write;let t=p.with_ext
 pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path>)->Result<Option<PathBuf>,String>{
  let dir=dir.as_ref();let active=active.as_ref();let m=manifest(dir)?;if m.status!="evaluated"||!m.validation_loss.is_some_and(f32::is_finite)||!m.test_loss.is_some_and(f32::is_finite){return Err("only fully evaluated SFT candidates can be promoted".into())}
  let tb=read(&dir.join("tokenizer.json"),LIMIT)?;let tok:Tokenizer=serde_json::from_slice(&tb).map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("SFT manifest integrity check failed".into())}
- let state=load_checkpoint(dir.join("model.ckpt"),&th,&m.instruction_sha256)?;let parent=active.parent().ok_or("active model directory has no parent")?;fs::create_dir_all(parent).map_err(|e|e.to_string())?;let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();let staging=parent.join(format!("active.sft-staging-{stamp}"));fs::create_dir(&staging).map_err(|e|e.to_string())?;
+ let state=load_checkpoint(dir.join("model.ckpt"),&th,&m.instruction_sha256)?;
+ // If an active model exists, compare both checkpoints on the exact same held-out
+ // response-only test split before replacing it. A candidate that regresses by more
+ // than a small numerical tolerance is rejected; the active model remains untouched.
+ if active.exists(){
+  let test=load_supervised_split(dir.join("test.jsonl"),&m.test_sha256,&tok,SEQ,&serde_json::from_slice::<InstructionDatasetManifest>(&ib).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+  let active_tok_bytes=read(&active.join("tokenizer.json"),LIMIT)?;
+  let active_tok:Tokenizer=serde_json::from_slice(&active_tok_bytes).map_err(|e|format!("active tokenizer is invalid: {e}"))?;
+  if tokenizer_fingerprint(&active_tok)?!=th{return Err("active model tokenizer differs from the SFT candidate; refusing an unevaluated replacement".into())}
+  let active_manifest=read(&active.join("dataset-manifest.json"),LIMIT)?;
+  let active_hash=hex::encode(Sha256::digest(&active_manifest));
+  let baseline=load_checkpoint(active.join("model.ckpt"),&th,&active_hash).map_err(|e|format!("active model could not be verified for regression testing: {e}"))?;
+  if baseline.model.config()!=state.model.config(){return Err("active model architecture differs from the SFT candidate; refusing an unevaluated replacement".into())}
+  let baseline_loss=evaluate_instruction_corpus(&baseline.model,&test)?;
+  let candidate_loss=evaluate_instruction_corpus(&state.model,&test)?;
+  if candidate_loss>baseline_loss+0.05{return Err(format!("SFT candidate rejected: held-out loss regressed from {baseline_loss:.4} to {candidate_loss:.4} (allowed tolerance 0.05)"))}
+ }
+ let parent=active.parent().ok_or("active model directory has no parent")?;fs::create_dir_all(parent).map_err(|e|e.to_string())?;let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();let staging=parent.join(format!("active.sft-staging-{stamp}"));fs::create_dir(&staging).map_err(|e|e.to_string())?;
  let staged=(||->Result<(),String>{write(&staging.join("tokenizer.json"),&tb)?;write(&staging.join("dataset-manifest.json"),&ib)?;save_checkpoint(staging.join("model.ckpt"),&state.model,&state.optimizer,state.progress.clone(),state.metadata.clone())?;NativeLanguageModel::load(&staging).map_err(|e|format!("staged model verification failed: {e:#}"))?;Ok(())})();if let Err(e)=staged{let _=fs::remove_dir_all(&staging);return Err(e)}
  let backup=if active.exists(){let b=parent.join(format!("active.backup-sft-{stamp}"));fs::rename(active,&b).map_err(|e|{let _=fs::remove_dir_all(&staging);e.to_string()})?;Some(b)}else{None};if let Err(e)=fs::rename(&staging,active){if let Some(b)=&backup{let _=fs::rename(b,active);}let _=fs::remove_dir_all(&staging);return Err(format!("could not activate SFT candidate: {e}"))}Ok(backup)
 }
