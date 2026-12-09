@@ -921,6 +921,8 @@ impl DragonApp {
                             (_, None) => self.training_status = "Dataset approved, but training steps must be between 1 and 100,000. Correct the step count and use Start training below.".into(),
                         }
                     }
+                } else if self.training_job.is_some() {
+                    ui.label("Training has been approved and started.");
                 } else {
                     ui.label("Dataset approved for training. Use Start training below when ready.");
                 }
