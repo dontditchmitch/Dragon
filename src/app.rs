@@ -930,6 +930,34 @@ impl DragonApp {
         ui.group(|ui| {
             ui.heading("Training progress");
             ui.label(&self.training_status);
+            if self.dataset_status.as_deref().is_some_and(|status| status.starts_with("EVALUATION_PASSED:"))
+                && self.training_job.is_none()
+                && !self.dataset_training_approved
+            {
+                ui.label("Dataset checks passed. Review the source and license, then approve to begin training.");
+                if ui.button("Approve dataset and start training").clicked() {
+                    match (AppPaths::discover(), self.training_steps.trim().parse::<u64>().ok().filter(|steps| (1..=100_000).contains(steps))) {
+                        (Ok(paths), Some(steps)) => {
+                            self.dataset_training_approved = true;
+                            self.training_candidate = None;
+                            self.training_progress = None;
+                            self.training_validation_loss = None;
+                            self.training_test_loss = None;
+                            self.training_paused = false;
+                            self.training_status = "Training started with the evaluated and approved dataset.".into();
+                            self.training_job = Some(TrainingJob::start(TrainingJobConfig {
+                                dataset_dir: self.dataset_output_dir.trim().into(),
+                                runs_dir: paths.data.join("models").join("runs"),
+                                max_steps: steps,
+                                seed: 42,
+                                resume_run: None,
+                            }));
+                        }
+                        (Err(error), _) => self.training_status = format!("Could not start training: {error}"),
+                        (_, None) => self.training_status = "Training steps must be between 1 and 100,000. Adjust this in Advanced training controls.".into(),
+                    }
+                }
+            }
             if let Some(metrics) = &self.training_progress {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Step {}", metrics.optimizer_step));
