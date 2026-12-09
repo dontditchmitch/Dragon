@@ -909,7 +909,7 @@ impl DragonApp {
         ui.heading("Train Dragon");
         ui.label("Drop your training files or a folder below. Dragon keeps the originals in place and prepares local training data.");
         let hovering = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
-        let frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(22));
+        let frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(22.0));
         frame.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(150.0);
