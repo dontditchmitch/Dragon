@@ -815,7 +815,7 @@ impl DragonApp {
             ui.text_edit_singleline(&mut self.dataset_license);
         });
         ui.horizontal(|ui| {
-            ui.label("Language");
+            ui.label("Language (optional)");
             ui.text_edit_singleline(&mut self.dataset_language);
             ui.label("Collected on (optional, YYYY-MM-DD)");
             ui.text_edit_singleline(&mut self.dataset_collected_on);
