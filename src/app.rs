@@ -972,59 +972,7 @@ impl DragonApp {
         ui.heading("Dragon Model Training");
         ui.label("Prepare a local, provenance-tracked text corpus. Source data stays on this device.");
 
-        // Native desktop drag-and-drop intake. Text corpora are routed to pretraining;
-        // JSONL instruction files are routed to the existing supervised fine-tuning flow.
-        let dropped_files = ui.ctx().input(|input| input.raw.dropped_files.clone());
-        let dropped_paths = dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>();
-        if !dropped_paths.is_empty() {
-            let mut text_files = Vec::new();
-            let mut instruction_files = Vec::new();
-            let mut import_errors = Vec::new();
-            for path in &dropped_paths {
-                if path.is_file() && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("json")) {
-                    instruction_files.push(path.clone());
-                } else {
-                    match collect_supported_text_files(std::slice::from_ref(path)) {
-                        Ok(files) => text_files.extend(files),
-                        Err(error) => import_errors.push(format!("{}: {error}", path.display())),
-                    }
-                }
-            }
-            if !text_files.is_empty() {
-                let mut known = self.dataset_source_paths.split(';').map(str::trim)
-                    .filter(|value| !value.is_empty()).map(str::to_owned).collect::<std::collections::HashSet<_>>();
-                for path in &text_files { known.insert(path.display().to_string()); }
-                self.dataset_source_paths = known.into_iter().collect::<Vec<_>>().join("; ");
-                if self.dataset_output_dir.trim().is_empty() {
-                    if let Ok(paths) = AppPaths::discover() {
-                        let slug = self.dataset_name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-                            .collect::<String>().trim_matches('-').to_owned();
-                        self.dataset_output_dir = paths.data.join("datasets").join(if slug.is_empty() { "imported-corpus".into() } else { slug }).display().to_string();
-                    }
-                }
-                self.dataset_training_approved = false;
-                self.dataset_status = Some(format!("Received {} supported text file(s). Complete the source/license details and prepare; Dragon will then evaluate the dataset before asking to train.", text_files.len()));
-            }
-            if let Some(path) = instruction_files.first() {
-                self.sft_input_jsonl = path.display().to_string();
-                self.dataset_status = Some(format!("Routed instruction JSONL to step 3: {}. It requires an evaluated Dragon starting model.", path.display()));
-            }
-            if !import_errors.is_empty() {
-                self.dataset_status = Some(format!("Some dropped items were not imported: {}", import_errors.join(" | ")));
-            }
-        }
-        ui.group(|ui| {
-            ui.heading("Drag and drop datasets");
-            let hovering = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
-            if hovering {
-                ui.label("Release to import the dropped files or folders…");
-            } else {
-                ui.label("Drop .txt, .md, or .csv files, or folders containing them. Folders are scanned recursively.");
-                ui.label("A .jsonl file is routed to supervised instruction fine-tuning (step 3).");
-            }
-            ui.label("Import is local. After preparation Dragon automatically verifies the manifest, split hashes, record counts, duplicates, and trainer size limits. It then asks before training; no weights change without your approval.");
-        });
-        ui.add_space(6.0);
+                ui.add_space(6.0);
         ui.group(|ui| {
             ui.heading("Quick start — choose the right training path");
             ui.label("General text corpus: use steps 1 and 2. Dragon learns a tokenizer and initializes a new native model; there is no model to load first.");
