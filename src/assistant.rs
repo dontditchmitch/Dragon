@@ -522,7 +522,7 @@ impl Assistant {
         let mut updated = self.personality_profiles.iter().find(|p| p.profile_id == id).cloned()
             .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
         let example = PersonalityExample {
-            thread_id: format!("correction-{}", Uuid::new_v4()),
+            thread_id: format!("correction-session-{}", self.conversation),
             thread_name: "User-approved response correction".into(),
             training_approved: true,
             turns: vec![
