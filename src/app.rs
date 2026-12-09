@@ -412,10 +412,17 @@ impl DragonApp {
                 .desired_rows(3)
                 .hint_text("Write the response Dragon should have given"));
             if ui.button("Save approved correction").clicked() {
-                let latest_user = self.assistant.messages.iter().rev()
-                    .find(|message| message.role == crate::assistant::ChatRole::User)
-                    .map(|message| message.content.clone());
-                match latest_user {
+                let latest_pair = self.assistant.messages.iter()
+                    .rev()
+                    .filter(|message| message.role != crate::assistant::ChatRole::System)
+                    .take(2)
+                    .collect::<Vec<_>>();
+                let correction_prompt = if latest_pair.len() == 2
+                    && latest_pair[0].role == crate::assistant::ChatRole::Assistant
+                    && latest_pair[1].role == crate::assistant::ChatRole::User {
+                    Some(latest_pair[1].content.clone())
+                } else { None };
+                match correction_prompt {
                     Some(user_message) => match self.assistant.add_response_correction(&user_message, &self.personality_correction_input) {
                         Ok(()) => {
                             self.personality_correction_input.clear();
@@ -423,7 +430,7 @@ impl DragonApp {
                         }
                         Err(error) => self.assistant.notice = Some(format!("Could not save correction: {error:#}")),
                     },
-                    None => self.assistant.notice = Some("There is no user message in this conversation to correct.".into()),
+                    None => self.assistant.notice = Some("There is no completed Dragon reply immediately following a user message to correct.".into()),
                 }
             }
 
