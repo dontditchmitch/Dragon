@@ -264,7 +264,7 @@ pub fn prepare_json_instruction_dataset(
     }
 
     #[test] fn detects_jsonl_content_even_when_extension_is_json() {
-        let p = fixture("jsonl-content", "{\"instruction\":\"Q1\",\"response\":\"A1\"}\\n{\"instruction\":\"Q2\",\"response\":\"A2\"}");
+        let p = fixture("jsonl-content", "{\"instruction\":\"Q1\",\"response\":\"A1\"}\n{\"instruction\":\"Q2\",\"response\":\"A2\"}");
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
         assert_eq!(preview.format, "JSONL");
         assert_eq!(preview.records.len(), 2);
