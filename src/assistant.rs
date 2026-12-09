@@ -4,7 +4,7 @@
 //! No language model is bundled. When no promoted model is installed (or it
 //! fails to load) the backend is [`NoModel`], which reports that plainly instead
 //! of pretending to answer. Dragon's native engine implements [`LanguageModel`].
-use crate::memory::Database;
+use crate::{memory::Database, intelligence::personality_data::{load_personality_profiles, save_personality_profiles, PersonalityExample, PersonalityProfile, PersonalityTurn}};
 use anyhow::{bail, Context, Result};
 use std::{
     sync::{
@@ -13,6 +13,7 @@ use std::{
         Arc,
     },
     thread,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -282,6 +283,114 @@ impl Engine {
         Ok(Self { jobs: job_sender, events: event_receiver, next_id: 1, model_name, model })
     }
 
+
+    pub fn personality_profiles(&self) -> &[PersonalityProfile] { &self.personality_profiles }
+    pub fn active_personality_id(&self) -> Option<&str> { self.active_personality_id.as_deref() }
+    pub fn active_personality_name(&self) -> Option<&str> {
+        let id = self.active_personality_id.as_deref()?;
+        self.personality_profiles.iter().find(|p| p.profile_id == id).map(|p| p.name.as_str())
+    }
+    pub fn set_active_personality(&mut self, id: Option<&str>) -> Result<()> {
+        if let Some(id) = id {
+            anyhow::ensure!(self.personality_profiles.iter().any(|p| p.profile_id == id), "selected personality profile is unavailable");
+            self.active_personality_id = Some(id.to_owned());
+        } else { self.active_personality_id = None; }
+        self.learning_proposal = None;
+        Ok(())
+    }
+    pub fn reload_personality_profiles(&mut self, data_dir: impl AsRef<Path>) -> Result<()> {
+        self.personality_data_dir = data_dir.as_ref().to_path_buf();
+        self.personality_profiles = load_personality_profiles(&self.personality_data_dir).map_err(anyhow::anyhow)?;
+        if self.active_personality_id.as_ref().is_some_and(|id| !self.personality_profiles.iter().any(|p| &p.profile_id == id)) {
+            self.active_personality_id = None;
+        }
+        self.learning_proposal = None;
+        Ok(())
+    }
+    fn active_personality_prompt(&self) -> Option<String> {
+        let id = self.active_personality_id.as_deref()?;
+        let p = self.personality_profiles.iter().find(|p| p.profile_id == id)?;
+        let mut out = format!("You are speaking as {}. Follow this approved character profile while remaining truthful.\n", p.name.chars().take(100).collect::<String>());
+        if !p.core_instructions.trim().is_empty() {
+            out.push_str("Core personality instructions:\n");
+            out.push_str(&p.core_instructions.chars().take(1400).collect::<String>());
+            out.push('\n');
+        }
+        if !p.writing_instructions.trim().is_empty() {
+            out.push_str("Writing style instructions:\n");
+            out.push_str(&p.writing_instructions.chars().take(800).collect::<String>());
+            out.push('\n');
+        }
+        for pref in p.learned_preferences.iter().take(8) {
+            out.push_str("Approved preference: ");
+            out.push_str(&pref.chars().take(180).collect::<String>());
+            out.push('\n');
+        }
+        if !p.conversation_examples.is_empty() {
+            out.push_str("Approved dialogue examples (style guidance; do not repeat verbatim):\n");
+            for ex in p.conversation_examples.iter().rev().take(2).rev() {
+                for turn in ex.turns.iter().rev().take(4).collect::<Vec<_>>().into_iter().rev() {
+                    let who = if turn.speaker == "user" { "User" } else { "Character" };
+                    out.push_str(&format!("{who}: {}\n", turn.text.chars().take(260).collect::<String>()));
+                }
+            }
+        }
+        Some(out.chars().take(3200).collect())
+    }
+    /// Stage recent dialogue for explicit review; this method never writes data.
+    pub fn propose_conversation_learning(&mut self) -> Result<()> {
+        anyhow::ensure!(self.active_personality_id.is_some(), "select a personality before reviewing conversation learning");
+        anyhow::ensure!(self.learning_proposal.is_none(), "a learning proposal is already awaiting review");
+        let mut recent = self.messages.iter().rev().take(12).collect::<Vec<_>>();
+        recent.reverse();
+        let mut turns = recent.into_iter().filter_map(|m| {
+            let speaker = match m.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant => "character",
+                ChatRole::System => return None,
+            };
+            let text = m.content.trim();
+            if text.is_empty() { None } else {
+                Some(PersonalityTurn { speaker: speaker.into(), text: text.chars().take(2000).collect() })
+            }
+        }).collect::<Vec<_>>();
+        while turns.first().is_some_and(|t| t.speaker != "user") { turns.remove(0); }
+        anyhow::ensure!(turns.iter().any(|t| t.speaker == "user") && turns.iter().any(|t| t.speaker == "character"),
+            "the conversation needs at least one user message and one Dragon reply");
+        let thread_id = format!("live-{}", self.conversation);
+        let p = self.personality_profiles.iter().find(|p| Some(p.profile_id.as_str()) == self.active_personality_id.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
+        anyhow::ensure!(!p.conversation_examples.iter().any(|e| e.thread_id == thread_id),
+            "this conversation has already been added to this personality");
+        self.learning_proposal = Some(PersonalityExample { thread_id, thread_name: "Reviewed Dragon conversation".into(), turns });
+        Ok(())
+    }
+    pub fn learning_proposal_summary(&self) -> Option<String> {
+        let p = self.learning_proposal.as_ref()?;
+        Some(format!("{} dialogue turns are ready for review.", p.turns.len()))
+    }
+    pub fn discard_learning_proposal(&mut self) { self.learning_proposal = None; }
+    pub fn approve_conversation_learning(&mut self) -> Result<()> {
+        let proposal = self.learning_proposal.clone().ok_or_else(|| anyhow::anyhow!("there is no learning proposal to approve"))?;
+        let id = self.active_personality_id.clone().ok_or_else(|| anyhow::anyhow!("select a personality before approving learning"))?;
+        let mut updated = self.personality_profiles.iter().find(|p| p.profile_id == id).cloned()
+            .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
+        if updated.conversation_examples.iter().any(|e| e.thread_id == proposal.thread_id) {
+            self.learning_proposal = None;
+            anyhow::bail!("this conversation was already saved");
+        }
+        updated.conversation_examples.push(proposal);
+        updated.conversation_examples.truncate(2000);
+        updated.imported_exchange_count = updated.conversation_examples.len();
+        updated.imported_thread_count = updated.conversation_examples.iter()
+            .map(|e| e.thread_id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+        save_personality_profiles(&self.personality_data_dir, &[updated]).map_err(anyhow::anyhow)?;
+        let dir = self.personality_data_dir.clone();
+        self.reload_personality_profiles(dir)?;
+        self.learning_proposal = None;
+        Ok(())
+    }
+
     pub fn model_name(&self) -> &str {
         &self.model_name
     }
@@ -324,11 +433,17 @@ pub struct Assistant {
     current_cancel: Option<CancelToken>,
     /// Latest complete partial-response snapshot from the active generation.
     streaming_reply: String,
+    personality_data_dir: PathBuf,
+    personality_profiles: Vec<PersonalityProfile>,
+    active_personality_id: Option<String>,
+    learning_proposal: Option<PersonalityExample>,
 }
 
 impl Assistant {
-    pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>) -> Result<Self> {
+    pub fn new(database: &Database, origin: Uuid, model: Arc<dyn LanguageModel>, data_dir: impl AsRef<Path>) -> Result<Self> {
         let engine = Engine::start(model)?;
+        let personality_data_dir = data_dir.as_ref().to_path_buf();
+        let personality_profiles = load_personality_profiles(&personality_data_dir).map_err(anyhow::anyhow)?;
         let conversation = match database.latest_conversation()? {
             Some(id) => id,
             None => database.create_conversation("Conversation")?,
@@ -350,6 +465,10 @@ impl Assistant {
             pending: None,
             current_cancel: None,
             streaming_reply: String::new(),
+            personality_data_dir,
+            personality_profiles,
+            active_personality_id: None,
+            learning_proposal: None,
         })
     }
 
@@ -415,7 +534,11 @@ impl Assistant {
         // Keep the bounded in-memory history intact here. The native backend
         // applies the actual tokenizer/context limit and preserves system
         // instructions; a character-based pre-trim could discard them first.
-        let request = GenerationRequest::new(proposed.clone(), MAX_REPLY_TOKENS);
+        let mut request_messages = proposed.clone();
+        if let Some(prompt) = self.active_personality_prompt() {
+            request_messages.insert(0, ChatMessage { role: ChatRole::System, content: prompt });
+        }
+        let request = GenerationRequest::new(request_messages, MAX_REPLY_TOKENS);
         let cancel = request.cancel.clone();
         match self.engine.submit(request) {
             Ok(id) => {
