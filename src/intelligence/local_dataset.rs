@@ -237,6 +237,7 @@ pub struct DatasetEvaluation {
     pub train_bytes: u64,
     pub validation_bytes: u64,
     pub test_bytes: u64,
+    pub training_compatible: bool,
     pub warnings: Vec<String>,
 }
 
@@ -274,6 +275,9 @@ pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<Dataset
         }
         split_stats.push((metadata.len(), records));
     }
+    let training_compatible = split_stats[0].0 <= 2 * 1024 * 1024
+        && split_stats[1].0 <= 512 * 1024
+        && split_stats[2].0 <= 512 * 1024;
     let mut warnings = Vec::new();
     if manifest.records_kept < 100 {
         warnings.push("Small corpus: fewer than 100 unique records may produce weak or unstable training.".to_owned());
@@ -290,7 +294,8 @@ pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<Dataset
     Ok(DatasetEvaluation {
         records_seen: manifest.records_seen, records_kept: manifest.records_kept,
         duplicates_removed: manifest.duplicates_removed, train_bytes: split_stats[0].0,
-        validation_bytes: split_stats[1].0, test_bytes: split_stats[2].0, warnings,
+        validation_bytes: split_stats[1].0, test_bytes: split_stats[2].0,
+        training_compatible, warnings,
     })
 }
 
