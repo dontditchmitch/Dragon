@@ -9,7 +9,7 @@ pub mod checkpoint;
 pub mod dataset;
 pub mod dataset_prepare;
 pub mod local_dataset;
-pub mod json_dataset;
+pub mod json_dataset;\npub mod personality_data;
 pub mod training_profile;
 pub mod model;
 pub mod model_config;
