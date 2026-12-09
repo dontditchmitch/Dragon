@@ -300,16 +300,15 @@ pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<Dataset
 }
 
 fn validate_request(request: &DatasetPrepareRequest) -> Result<(), DatasetError> {
-    for (value, field) in [
-        (request.name.as_str(), "name"),
-        (request.source_description.as_str(), "source_description"),
-        (request.license.as_str(), "license"),
-        (request.language.as_str(), "language"),
-        (request.collected_on.as_str(), "collected_on"),
-    ] {
-        if value.trim().is_empty() { return Err(DatasetError::InvalidMetadata(field)); }
+    if request.name.trim().is_empty() {
+        return Err(DatasetError::InvalidMetadata("name"));
     }
-    if chrono::NaiveDate::parse_from_str(request.collected_on.trim(), "%Y-%m-%d").is_err() { return Err(DatasetError::InvalidMetadata("collected_on must be an ISO-8601 date (YYYY-MM-DD)")); }
+    // Provenance fields are optional. Validate the collection date only when supplied.
+    if !request.collected_on.trim().is_empty()
+        && chrono::NaiveDate::parse_from_str(request.collected_on.trim(), "%Y-%m-%d").is_err()
+    {
+        return Err(DatasetError::InvalidMetadata("collected_on must be an ISO-8601 date (YYYY-MM-DD) when provided"));
+    }
     if request.contains_private_data && !request.private_data_authorized { return Err(DatasetError::PrivateDataNotAuthorized); }
     if request.source_files.is_empty() { return Err(DatasetError::NoSourceFiles); }
     if request.source_files.iter().any(|path| path.starts_with(&request.output_dir)) {
