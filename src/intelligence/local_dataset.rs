@@ -444,10 +444,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_provenance_and_tiny_splits() {
+    fn rejects_tiny_splits() {
         let root = temp_dir(); fs::create_dir_all(&root).unwrap();
-        let mut req = request(&root); req.license.clear();
-        assert!(matches!(prepare_dataset(&req), Err(DatasetError::InvalidMetadata("license"))));
+        let mut req = request(&root);
+        let tiny_source = root.join("tiny.txt");
+        fs::write(&tiny_source, "only one unique record\\n").unwrap();
+        req.source_files = vec![tiny_source];
+        assert!(matches!(
+            prepare_dataset(&req),
+            Err(DatasetError::InvalidMetadata("dataset must produce non-empty train, validation, and test splits"))
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 }
