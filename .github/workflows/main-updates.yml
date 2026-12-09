@@ -1,0 +1,122 @@
+name: Dragon Main Branch Updates
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dragon-main-updates
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: ubuntu-22.04
+            target: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      DRAGON_UPDATE_PUBLIC_KEY_HEX: ${{ vars.DRAGON_UPDATE_PUBLIC_KEY_HEX }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Read package version and create build version
+        id: meta
+        shell: bash
+        run: |
+          BASE_VERSION=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")
+          BUILD_VERSION="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
+          echo "base_version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Configure static Windows runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"RUSTFLAGS=-C target-feature=+crt-static" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev
+      - name: Build Dragon and updater
+        env:
+          DRAGON_BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+        run: cargo build --locked --release --bin dragon --bin dragon-updater
+      - name: Package executables
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.build_version }}
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.target }}" = "windows-x86_64" ]; then
+            cp target/release/dragon.exe "dist/dragon-$VERSION-windows-x86_64.exe"
+            cp target/release/dragon-updater.exe dist/dragon-updater-windows-x86_64.exe
+          else
+            cp target/release/dragon "dist/dragon-$VERSION-linux-x86_64"
+            cp target/release/dragon-updater dist/dragon-updater-linux-x86_64
+            chmod +x dist/dragon-"$VERSION"-linux-x86_64 dist/dragon-updater-linux-x86_64
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dragon-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish signed rolling update
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install signing dependencies
+        run: python -m pip install -r scripts/requirements-release.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dragon-*
+          path: dist
+          merge-multiple: true
+      - name: Sign manifests and verify configured trust key
+        env:
+          DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
+          EXPECTED_PUBLIC_KEY: ${{ vars.DRAGON_UPDATE_PUBLIC_KEY_HEX }}
+        shell: bash
+        run: |
+          test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Configure DRAGON_UPDATE_SIGNING_KEY_HEX in repository Actions secrets."; exit 1; }
+          test -n "$EXPECTED_PUBLIC_KEY" || { echo "::error::Configure DRAGON_UPDATE_PUBLIC_KEY_HEX in repository Actions variables."; exit 1; }
+          BASE_VERSION=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")
+          BUILD_VERSION="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
+          python scripts/create_update_manifests.py \
+            --version "$BUILD_VERSION" \
+            --channel stable \
+            --minimum-supported-version "$BASE_VERSION" \
+            --tag main-latest \
+            --repository "$GITHUB_REPOSITORY" \
+            --dist dist
+          ACTUAL_PUBLIC_KEY=$(tr -d '\r\n' < dist/UPDATE-PUBLIC-KEY.txt)
+          test "$ACTUAL_PUBLIC_KEY" = "$EXPECTED_PUBLIC_KEY" || { echo "::error::Configured public key does not match signing secret."; exit 1; }
+      - name: Publish latest Main update
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: main-latest
+          target_commitish: main
+          name: Dragon Main (latest)
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          files: |
+            dist/dragon-*
+            dist/dragon-updater-*
+            dist/manifest-*.json
+            dist/UPDATE-PUBLIC-KEY.txt
