@@ -26,7 +26,7 @@ pub struct PersonalityExample {
     pub turns: Vec<PersonalityTurn>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PersonalityProfile {
     pub profile_id: String,
     pub name: String,
