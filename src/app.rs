@@ -738,7 +738,7 @@ impl DragonApp {
             && !self.sft_language.trim().is_empty()
             && !self.sft_output_dir.trim().is_empty()
             && !self.sft_json_source.trim().is_empty() && !self.sft_json_license.trim().is_empty()
-            && self.sft_json_preview.is_some()
+            && self.sft_json_preview.as_ref().is_some_and(|preview| !preview.records.is_empty())
             && (!self.sft_contains_private || self.sft_private_authorized);
         if ui.add_enabled(can_prepare_sft, egui::Button::new("Prepare instruction splits")).clicked() {
             let input_path: std::path::PathBuf = self.sft_input_jsonl.trim().into();
