@@ -227,6 +227,73 @@ pub fn prepare_dataset(request: &DatasetPrepareRequest) -> Result<DatasetPrepare
     })
 }
 
+
+/// Results of the automatic post-preparation dataset integrity and quality review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatasetEvaluation {
+    pub records_seen: u64,
+    pub records_kept: u64,
+    pub duplicates_removed: u64,
+    pub train_bytes: u64,
+    pub validation_bytes: u64,
+    pub test_bytes: u64,
+    pub warnings: Vec<String>,
+}
+
+/// Re-open and verify prepared splits before Dragon offers training.
+/// This is an integrity/fitness review, not a semantic or factual-quality judge.
+pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<DatasetEvaluation, DatasetError> {
+    let output_dir = output_dir.as_ref();
+    let manifest_bytes = fs::read(output_dir.join("dataset-manifest.json"))?;
+    if manifest_bytes.len() > 4 * 1024 * 1024 {
+        return Err(DatasetError::InvalidMetadata("dataset manifest exceeds the 4 MiB evaluation limit"));
+    }
+    let manifest: DatasetManifest = serde_json::from_slice(&manifest_bytes)?;
+    if manifest.format_version != MANIFEST_VERSION {
+        return Err(DatasetError::InvalidMetadata("unsupported dataset manifest version"));
+    }
+    let mut split_stats = Vec::new();
+    for (name, expected_hash, expected_records) in [
+        ("train", &manifest.train_sha256, manifest.train_records),
+        ("validation", &manifest.validation_sha256, manifest.validation_records),
+        ("test", &manifest.test_sha256, manifest.test_records),
+    ] {
+        let path = output_dir.join(format!("{name}.txt"));
+        let metadata = fs::metadata(&path)?;
+        if !metadata.is_file() { return Err(DatasetError::InvalidMetadata("prepared split is not a regular file")); }
+        let mut file = File::open(&path)?;
+        if hash_reader(&mut file)? != expected_hash.as_str() {
+            return Err(DatasetError::InvalidMetadata("prepared split hash does not match its manifest"));
+        }
+        let records = BufReader::new(File::open(&path)?).lines().try_fold(0_u64, |count, line| {
+            let line = line?;
+            Ok::<u64, std::io::Error>(count + u64::from(!line.trim().is_empty()))
+        })?;
+        if records != expected_records || records == 0 {
+            return Err(DatasetError::InvalidMetadata("prepared split record count does not match its manifest"));
+        }
+        split_stats.push((metadata.len(), records));
+    }
+    let mut warnings = Vec::new();
+    if manifest.records_kept < 100 {
+        warnings.push("Small corpus: fewer than 100 unique records may produce weak or unstable training.".to_owned());
+    }
+    if manifest.records_seen > 0 && manifest.duplicates_removed.saturating_mul(5) > manifest.records_seen {
+        warnings.push("More than 20% of non-empty source records were duplicates.".to_owned());
+    }
+    if split_stats[0].0 > 2 * 1024 * 1024 {
+        warnings.push("Training split exceeds the current 2 MiB trainer limit; Dragon will reject it until capacity is expanded or the dataset is reduced.".to_owned());
+    }
+    if split_stats[1].0 > 512 * 1024 || split_stats[2].0 > 512 * 1024 {
+        warnings.push("Validation or test split exceeds the current 512 KiB evaluation limit; Dragon will reject it until the dataset is reduced.".to_owned());
+    }
+    Ok(DatasetEvaluation {
+        records_seen: manifest.records_seen, records_kept: manifest.records_kept,
+        duplicates_removed: manifest.duplicates_removed, train_bytes: split_stats[0].0,
+        validation_bytes: split_stats[1].0, test_bytes: split_stats[2].0, warnings,
+    })
+}
+
 fn validate_request(request: &DatasetPrepareRequest) -> Result<(), DatasetError> {
     for (value, field) in [
         (request.name.as_str(), "name"),
@@ -327,6 +394,20 @@ mod tests {
         assert_eq!(manifest.format_version, MANIFEST_VERSION);
         assert_eq!(manifest.records_kept, 500);
         assert_eq!(manifest.train_sha256, hash_bytes(&before));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn evaluates_prepared_dataset_and_rejects_tampered_splits() {
+        let root = temp_dir(); fs::create_dir_all(&root).unwrap();
+        let req = request(&root);
+        let prepared = prepare_dataset(&req).unwrap();
+        let evaluation = evaluate_prepared_dataset(&req.output_dir).unwrap();
+        assert_eq!(evaluation.records_seen, prepared.records_seen);
+        assert_eq!(evaluation.records_kept, prepared.records_kept);
+        assert_eq!(evaluation.train_bytes, fs::metadata(req.output_dir.join("train.txt")).unwrap().len());
+        fs::write(req.output_dir.join("train.txt"), "tampered\n").unwrap();
+        assert!(evaluate_prepared_dataset(&req.output_dir).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
