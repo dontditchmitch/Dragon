@@ -238,6 +238,32 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
     Ok(saved)
 }
 
+/// Load locally approved personality profiles. Invalid or oversized files are skipped
+/// so a damaged profile cannot prevent Dragon from starting.
+pub fn load_personality_profiles(data_dir: impl AsRef<Path>) -> Result<Vec<PersonalityProfile>, String> {
+    let root = data_dir.as_ref().join("personality").join("profiles");
+    if !root.exists() { return Ok(Vec::new()); }
+    let entries = fs::read_dir(&root).map_err(|e| format!("could not read personality profile directory: {e}"))?;
+    let mut paths = entries.filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file() && path.extension().and_then(|v| v.to_str()) == Some("json"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    let mut profiles = Vec::new();
+    for path in paths.into_iter().take(MAX_PROFILES) {
+        let Ok(metadata) = fs::metadata(&path) else { continue };
+        if metadata.len() == 0 || metadata.len() > 8 * 1024 * 1024 { continue; }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(profile) = serde_json::from_slice::<PersonalityProfile>(&bytes) else { continue };
+        if profile.profile_id.trim().is_empty() || profile.name.trim().is_empty()
+            || profile.name.chars().count() > 200
+            || profile.core_instructions.chars().count() > MAX_MESSAGE_CHARS
+            || profile.writing_instructions.chars().count() > MAX_MESSAGE_CHARS
+            || profile.conversation_examples.len() > MAX_EXAMPLES_PER_PROFILE { continue; }
+        profiles.push(profile);
+    }
+    profiles.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(profiles)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
