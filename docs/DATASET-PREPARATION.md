@@ -1,33 +1,24 @@
 # Local Dataset Preparation
 
-Dragon's dataset preparation module is available from the desktop Training page. It accepts user-supplied UTF-8 text file paths and explicit provenance metadata, then writes deterministic local train/validation/test splits and a manifest. It does not train a model, tokenize text, access conversation history, or upload data.
+Dragon's Training page supports native desktop drag-and-drop intake. Drop one or more files or a folder onto the dataset drop zone. Folders are scanned recursively; symbolic links are ignored. Supported general-corpus files are UTF-8 .txt, .md, and .csv. A dropped .jsonl file is routed to the supervised instruction fine-tuning input in step 3 rather than being treated as ordinary prose.
 
-## Inputs
+The importer adds discovered source paths to the existing source list and, when no output directory is selected, chooses a local destination under Dragon's data directory at data/datasets/<dataset-name>/. You can still edit the source list and output path. Original files are read in place and are not moved, uploaded, or copied into the repository.
 
-Use the desktop Training page or call `intelligence::prepare_dataset` with one or more UTF-8 text files and explicit metadata:
+## Provenance and approval
 
-- Dataset name and source description.
-- License or usage terms.
-- Language.
-- Collection date in `YYYY-MM-DD` form.
-- Whether private data is present and, if so, explicit authorization.
-- An output directory outside the Dragon source repository.
-
-The module rejects missing provenance, unauthorized private data, an empty source list, non-regular files, source files larger than 256 MiB, and records larger than 1 MiB. The output directory must not contain the source files. Choose a location outside the Dragon source repository; Dragon does not silently move or copy the original source files.
+Before preparation, review and complete the dataset name, source description, license/usage terms, language, and collection date. Dragon deliberately does not guess a dataset's license or whether its content is authorized for training. If private data is present, explicitly confirm authorization. Dropping data does not start training or change model weights.
 
 ## Processing
 
-Each non-empty line is treated as one record. Dragon trims leading/trailing whitespace, collapses internal whitespace, and removes exact duplicates after normalization. A record's SHA-256 digest determines its stable split: 80% training, 10% validation, and 10% test. This content-based assignment keeps duplicate records from leaking across splits and produces the same results on repeat runs.
+Each non-empty line in a generic corpus file is treated as one record. Dragon trims leading/trailing whitespace, collapses internal whitespace, and removes exact duplicates after normalization. A record's SHA-256 digest determines its stable split: 80% training, 10% validation, and 10% test. This content-based assignment keeps duplicate records from leaking across splits and produces the same results on repeat runs.
 
-The output directory contains:
+The output directory contains train.txt, validation.txt, test.txt, and dataset-manifest.json. The manifest records source paths, source hashes and byte sizes, provenance, preprocessing, privacy authorization, record counts, and hashes for each prepared split. The manifest is written last. Each source is limited to 256 MiB and each record to 1 MiB. Preparation runs in the background so the UI remains responsive.
 
-- `train.txt`
-- `validation.txt`
-- `test.txt`
-- `dataset-manifest.json`
+## Supported formats and current boundaries
 
-The manifest records source paths, source hashes and byte sizes, provenance, preprocessing, privacy authorization, record counts, and hashes for each prepared split. The manifest is written last. Keep the entire output directory outside Git and protect it according to the dataset's license and privacy requirements.
+- Generic pretraining: UTF-8 .txt, .md, and .csv files, including recursively scanned folders.
+- Instruction fine-tuning: .jsonl is routed to the existing curated instruction-dataset preparation flow. It still requires the expected instruction/response schema and an evaluated Dragon pretraining run.
+- PDF, DOCX, ZIP archives, binary documents, and other formats are not currently extracted by the importer. Convert them to supported UTF-8 text first.
+- The generic importer does not automatically infer a license, validate factual accuracy, or classify arbitrary structured records into instruction examples.
 
-## Current boundary
-
-The desktop page currently prepares auditable corpus files only. The current trainer still consumes token slices in memory; disk-backed token streaming, tokenizer artifact management, a training job launcher, evaluation workflow, and model promotion are not yet connected to the UI. The Assistant continues to use its existing no-model behavior rather than untrained random weights. Dataset preparation retains normalized records in memory while building splits, so treat the 256 MiB per-source limit as an upper bound, not a recommendation for low-memory devices.
+Prepared datasets and model artifacts remain local and must stay outside Git. The existing native trainer consumes the prepared train/validation/test splits, evaluates a candidate, and requires explicit promotion. No third-party model checkpoint is imported.
