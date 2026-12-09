@@ -446,7 +446,7 @@ impl Assistant {
         let thread_id = format!("live-{}", self.conversation);
         let p = self.personality_profiles.iter().find(|p| Some(p.profile_id.as_str()) == self.active_personality_id.as_deref())
             .ok_or_else(|| anyhow::anyhow!("active personality profile was not found"))?;
-        let proposal = PersonalityExample { thread_id, thread_name: "Reviewed Dragon conversation".into(), turns };
+        let proposal = PersonalityExample { thread_id, thread_name: "Reviewed Dragon conversation".into(), training_approved: true, turns };
         anyhow::ensure!(!p.conversation_examples.contains(&proposal),
             "this exact conversation snapshot has already been added to this personality");
         self.learning_proposal = Some(proposal);
@@ -479,6 +479,7 @@ impl Assistant {
         let example = PersonalityExample {
             thread_id: format!("correction-{}", Uuid::new_v4()),
             thread_name: "User-approved response correction".into(),
+            training_approved: true,
             turns: vec![
                 PersonalityTurn { speaker: "user".into(), text: user_message.to_owned() },
                 PersonalityTurn { speaker: "character".into(), text: corrected_response.to_owned() },
