@@ -484,13 +484,12 @@ impl DragonApp {
     }
 
     fn poll_sft_dataset(&mut self) {
-        if let Some(receiver) = &self.sft_json_preview_job {
-            match receiver.try_recv() {
-                Ok(Ok(preview)) => { self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
-                Ok(Err(error)) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("JSON preview failed: {error}")); self.sft_json_preview_job = None; }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.sft_prepare_status = Some("JSON preview worker exited unexpectedly.".into()); self.sft_json_preview_job = None; }
-            }
+        let preview_result = self.sft_json_preview_job.as_ref().map(|receiver| receiver.try_recv());
+        match preview_result {
+            Some(Ok(Ok(preview))) => { self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
+            Some(Ok(Err(error))) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("JSON preview failed: {error}")); self.sft_json_preview_job = None; }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => { self.sft_prepare_status = Some("JSON preview worker exited unexpectedly.".into()); self.sft_json_preview_job = None; }
         }
         let Some(receiver) = &self.sft_prepare_job else { return };
         match receiver.try_recv() {
