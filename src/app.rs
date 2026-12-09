@@ -347,6 +347,15 @@ impl DragonApp {
         if selected_personality.as_deref() != self.assistant.active_personality_id() {
             if let Err(error) = self.assistant.set_active_personality(selected_personality.as_deref()) {
                 self.assistant.notice = Some(format!("Could not change personality: {error:#}"));
+            } else {
+                self.settings.active_personality_id = selected_personality.clone();
+                match AppPaths::discover().and_then(|paths| { paths.ensure()?; self.settings.save(&paths.config.join("dragon.toml")) }) {
+                    Ok(()) => self.assistant.notice = Some(match self.assistant.active_personality_name() {
+                        Some(name) => format!("Personality '{name}' selected and saved."),
+                        None => "Dragon default personality selected and saved.".into(),
+                    }),
+                    Err(error) => self.assistant.notice = Some(format!("Personality changed for this session, but could not save the selection: {error:#}")),
+                }
             }
         }
         if self.assistant.active_personality_id().is_some() {

@@ -812,6 +812,50 @@ mod tests {
         assert!(matches!(wait_for_events(&engine).pop(), Some(Event::Failed { .. })));
     }
 
+
+    #[test]
+    fn approved_personality_is_used_and_live_conversation_learning_is_saved() {
+        use crate::intelligence::personality_data::{load_personality_profiles, save_personality_profiles, PersonalityExample, PersonalityProfile, PersonalityTurn};
+        let data_dir = std::env::temp_dir().join(format!("dragon-personality-runtime-{}", Uuid::new_v4()));
+        let profile = PersonalityProfile {
+            profile_id: "angela-4".into(),
+            name: "Angela".into(),
+            core_instructions: "Be precise, calm, and cordial.".into(),
+            writing_instructions: "Use concise, natural language.".into(),
+            learned_preferences: vec!["Prefer clear explanations.".into()],
+            conversation_examples: vec![PersonalityExample {
+                thread_id: "imported-1".into(),
+                thread_name: "Imported sample".into(),
+                turns: vec![
+                    PersonalityTurn { speaker: "user".into(), text: "Good morning.".into() },
+                    PersonalityTurn { speaker: "character".into(), text: "Good morning. How may I help?".into() },
+                ],
+            }],
+            imported_thread_count: 1,
+            imported_exchange_count: 1,
+            source_format: "test".into(),
+            contains_private_data: true,
+        };
+        save_personality_profiles(&data_dir, &[profile]).unwrap();
+        let database = crate::memory::open_temp_database();
+        let mut assistant = Assistant::new_with_data_dir(&database, Uuid::new_v4(), Arc::new(EchoModel), &data_dir).unwrap();
+        assert_eq!(assistant.personality_profiles().len(), 1);
+        assistant.set_active_personality(Some("angela-4")).unwrap();
+        let prompt = assistant.active_personality_prompt().unwrap();
+        assert!(prompt.contains("Be precise, calm, and cordial."));
+        assert!(prompt.contains("Prefer clear explanations."));
+        assert!(prompt.contains("Good morning. How may I help?"));
+        assistant.send(&database, "How are you?").unwrap();
+        wait_until_idle(&mut assistant, &database);
+        assistant.propose_conversation_learning().unwrap();
+        assert!(assistant.learning_proposal_summary().is_some());
+        assistant.approve_conversation_learning().unwrap();
+        let saved = load_personality_profiles(&data_dir).unwrap();
+        assert_eq!(saved[0].conversation_examples.len(), 2);
+        assert_eq!(saved[0].conversation_examples[1].thread_name, "Reviewed Dragon conversation");
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
     #[test]
     fn assistant_persists_user_and_reply() {
         let database = crate::memory::open_temp_database();

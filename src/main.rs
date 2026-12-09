@@ -58,6 +58,11 @@ fn main() -> anyhow::Result<()> {
             }
         };
     let assistant=assistant::Assistant::new_with_data_dir(&database,identity.instance_id,model,&paths.data).context("start assistant worker")?;
+    if let Some(profile_id) = settings.active_personality_id.as_deref() {
+        if let Err(error) = assistant.set_active_personality(Some(profile_id)) {
+            tracing::warn!(profile_id, error=%error, "saved Assistant personality is unavailable; using Dragon default");
+        }
+    }
     assistant.configure_generation(assistant::GenerationOptions {
         temperature: settings.generation_temperature,
         top_p: settings.generation_top_p,
