@@ -169,6 +169,19 @@ fn add_gradient(left: &Tensor2D, right: &Tensor2D) -> Result<Tensor2D, TensorErr
     left.add(right)
 }
 
+/// Per-layer inference cache. Keys are stored after RoPE; values remain unrotated.
+#[derive(Clone, Debug, Default)]
+pub struct AttentionKvCache {
+    keys: Vec<Vec<f32>>,
+    values: Vec<Vec<f32>>,
+}
+
+impl AttentionKvCache {
+    pub fn len(&self) -> usize { self.keys.len() }
+    pub fn is_empty(&self) -> bool { self.keys.is_empty() }
+    pub fn clear(&mut self) { self.keys.clear(); self.values.clear(); }
+}
+
 impl TransformerBlockWeights {
     /// Deterministic reference initializer for tests and early experiments.
     /// It is reproducible, but is not claimed to be a production initializer.
@@ -223,6 +236,83 @@ impl TransformerBlockWeights {
         let k = normalized.matmul(&self.key)?;
         let v = normalized.matmul(&self.value)?;
         let attended = causal_self_attention(&q, &k, &v, self.num_heads, position_offset)?;
+        let projected = attended.matmul(&self.attention_output)?;
+        let residual = input.add(&projected)?;
+        let normalized = rms_norm_scaled(&residual, &self.feed_forward_norm, 1e-5)?;
+        let feed_forward = swiglu(&normalized, &self.gate, &self.up, &self.down)?;
+        residual.add(&feed_forward)
+    }
+
+    /// Incremental one-token forward pass using a per-layer KV cache.
+    /// The cache must contain exactly the preceding positions for this sequence.
+    pub fn forward_cached(
+        &self,
+        input: &Tensor2D,
+        position: usize,
+        cache: &mut AttentionKvCache,
+    ) -> Result<Tensor2D, TensorError> {
+        let hidden = input.cols();
+        if input.rows() != 1 || self.attention_norm.len() != hidden
+            || self.feed_forward_norm.len() != hidden
+            || self.query.rows() != hidden || self.query.cols() != hidden
+            || self.key.rows() != hidden || self.key.cols() != hidden
+            || self.value.rows() != hidden || self.value.cols() != hidden
+            || self.attention_output.rows() != hidden || self.attention_output.cols() != hidden
+            || self.gate.rows() != hidden || self.up.rows() != hidden
+            || self.gate.cols() != self.up.cols()
+            || self.down.rows() != self.gate.cols() || self.down.cols() != hidden
+            || self.num_heads == 0 || hidden % self.num_heads != 0
+            || (hidden / self.num_heads) % 2 != 0
+            || cache.keys.len() != position || cache.values.len() != position {
+            return Err(TensorError::InvalidShape);
+        }
+
+        let normalized = rms_norm_scaled(input, &self.attention_norm, 1e-5)?;
+        let query = apply_rope(&normalized.matmul(&self.query)?, self.num_heads, position)?;
+        let key = apply_rope(&normalized.matmul(&self.key)?, self.num_heads, position)?;
+        let value = normalized.matmul(&self.value)?;
+        let new_key = key.as_slice().to_vec();
+        let new_value = value.as_slice().to_vec();
+
+        let head_dim = hidden / self.num_heads;
+        let scale = (head_dim as f32).sqrt().recip();
+        let mut attended = Tensor2D::zeros(1, hidden)?;
+        for head in 0..self.num_heads {
+            let offset = head * head_dim;
+            let mut scores = Vec::with_capacity(position + 1);
+            let mut max_score = f32::NEG_INFINITY;
+            for cached_key in cache.keys.iter().chain(std::iter::once(&new_key)) {
+                let mut dot = 0.0_f32;
+                for dim in 0..head_dim {
+                    dot += query.get(0, offset + dim).ok_or(TensorError::InvalidShape)?
+                        * cached_key[offset + dim];
+                }
+                let score = dot * scale;
+                max_score = max_score.max(score);
+                scores.push(score);
+            }
+            let denominator: f32 = scores.iter().map(|score| (*score - max_score).exp()).sum();
+            if !denominator.is_finite() || denominator <= 0.0 {
+                return Err(TensorError::InvalidShape);
+            }
+            for (cached_position, score) in scores.iter().enumerate() {
+                let probability = (*score - max_score).exp() / denominator;
+                let cached_value = if cached_position == position {
+                    &new_value
+                } else {
+                    &cache.values[cached_position]
+                };
+                for dim in 0..head_dim {
+                    let index = offset + dim;
+                    let old = attended.get(0, index).ok_or(TensorError::InvalidShape)?;
+                    attended.set(0, index, old + probability * cached_value[index]);
+                }
+            }
+        }
+
+        // Append only after attention succeeds, keeping cache state transactional.
+        cache.keys.push(new_key);
+        cache.values.push(new_value);
         let projected = attended.matmul(&self.attention_output)?;
         let residual = input.add(&projected)?;
         let normalized = rms_norm_scaled(&residual, &self.feed_forward_norm, 1e-5)?;
