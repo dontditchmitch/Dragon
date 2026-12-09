@@ -1184,8 +1184,8 @@ impl DragonApp {
 
         ui.add_space(10.0);
         ui.heading("2. Train and evaluate a native model");
-        ui.label("The first integrated training profile is intentionally small for CPU-only and low-memory devices: 512-token maximum vocabulary, 128-token context, 64 hidden dimensions, and 2 Transformer layers.");
-        ui.label("For safety, this initial trainer accepts up to 2 MiB of training text and 512 KiB each for validation and test text. It uses bounded disk-backed batches and saves resumable checkpoints every 10 steps.");
+        ui.label("The expanded CPU trainer uses a 1,024-token vocabulary, 128-token context, 96 hidden dimensions, and 3 Transformer layers.");
+        ui.label("The current low-memory profile accepts up to 16 MiB of training text and 4 MiB each for validation and test text. It uses disk-backed batches and saves resumable checkpoints every 10 steps.");
         ui.horizontal(|ui| {
             ui.label("Total training steps");
             ui.add(egui::TextEdit::singleline(&mut self.training_steps).desired_width(100.0));
