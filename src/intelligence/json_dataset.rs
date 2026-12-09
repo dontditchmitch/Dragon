@@ -226,6 +226,7 @@ fn preview_text_conversation(
             examples.push(super::personality_data::PersonalityExample {
                 thread_id: slug_text(&path.display().to_string()),
                 thread_name: path.file_stem().and_then(|v| v.to_str()).unwrap_or("Imported conversation").to_owned(),
+                training_approved: false,
                 turns: example_turns,
             });
         }
