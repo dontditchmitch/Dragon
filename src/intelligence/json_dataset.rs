@@ -263,6 +263,15 @@ pub fn prepare_json_instruction_dataset(
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test] fn detects_jsonl_content_even_when_extension_is_json() {
+        let p = fixture("jsonl-content", "{\"instruction\":\"Q1\",\"response\":\"A1\"}\\n{\"instruction\":\"Q2\",\"response\":\"A2\"}");
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
+        assert_eq!(preview.format, "JSONL");
+        assert_eq!(preview.records.len(), 2);
+        assert!(preview.warnings.iter().any(|w| w.contains("detected newline-delimited")));
+        let _ = fs::remove_file(p);
+    }
+
     #[test] fn rejects_deeply_nested_json() {
         let p = fixture("json-depth", &format!("{}0{}", "[".repeat(MAX_JSON_DEPTH+2), "]".repeat(MAX_JSON_DEPTH+2)));
         assert!(preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "unknown").is_err()); let _=fs::remove_file(p);
