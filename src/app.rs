@@ -545,7 +545,7 @@ impl DragonApp {
         ui.text_edit_singleline(&mut self.sft_input_jsonl);
         ui.horizontal(|ui| {
             ui.label("Dataset name"); ui.text_edit_singleline(&mut self.sft_dataset_name);
-            ui.label("Language"); ui.text_edit_singleline(&mut self.sft_language);
+            ui.label("Language (optional)"); ui.text_edit_singleline(&mut self.sft_language);
         });
         ui.label("Prepared dataset output directory:");
         ui.text_edit_singleline(&mut self.sft_output_dir);
@@ -807,17 +807,17 @@ impl DragonApp {
             ui.text_edit_singleline(&mut self.dataset_name);
         });
         ui.horizontal(|ui| {
-            ui.label("Source description");
+            ui.label("Source description (optional)");
             ui.text_edit_singleline(&mut self.dataset_description);
         });
         ui.horizontal(|ui| {
-            ui.label("License / terms");
+            ui.label("License / terms (optional)");
             ui.text_edit_singleline(&mut self.dataset_license);
         });
         ui.horizontal(|ui| {
             ui.label("Language");
             ui.text_edit_singleline(&mut self.dataset_language);
-            ui.label("Collected on (YYYY-MM-DD)");
+            ui.label("Collected on (optional, YYYY-MM-DD)");
             ui.text_edit_singleline(&mut self.dataset_collected_on);
         });
         ui.label("Source file paths");
@@ -826,7 +826,8 @@ impl DragonApp {
             .hint_text(r#"C:\Datasets\corpus.txt; D:\Data\more-text.txt"#));
         ui.label("Prepared dataset output directory");
         ui.text_edit_singleline(&mut self.dataset_output_dir);
-        ui.checkbox(&mut self.dataset_contains_private, "This dataset contains private or personal data");
+        ui.checkbox(&mut self.dataset_contains_private, "This dataset contains private or personal data (optional)");
+        ui.label("Leave unchecked if not applicable. If you identify private data, authorization is still required before training.");
         if self.dataset_contains_private {
             ui.checkbox(&mut self.dataset_private_authorized,
                 "I have explicit authorization to use this private data for model training");
@@ -837,9 +838,6 @@ impl DragonApp {
         let can_prepare = self.training_job.is_none()
             && self.dataset_job.is_none()
             && !self.dataset_name.trim().is_empty()
-            && !self.dataset_description.trim().is_empty()
-            && !self.dataset_license.trim().is_empty()
-            && !self.dataset_language.trim().is_empty()
             && !self.dataset_source_paths.trim().is_empty()
             && !self.dataset_output_dir.trim().is_empty()
             && (!self.dataset_contains_private || self.dataset_private_authorized);
