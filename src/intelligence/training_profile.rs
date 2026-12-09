@@ -23,7 +23,7 @@ impl TrainingProfile {
     pub fn capacity(self) -> TrainingCapacity {
         match self {
             Self::LowMemory => TrainingCapacity { max_training_bytes: 16*1024*1024, max_validation_bytes: 4*1024*1024, max_test_bytes: 4*1024*1024, vocabulary_size: 1024, context_length: 128, hidden_size: 96, layers: 3, estimated_peak_ram_bytes: 512*1024*1024 },
-            Self::Balanced => TrainingCapacity { max_training_bytes: 16*1024*1024, max_validation_bytes: 4*1024*1024, max_test_bytes: 4*1024*1024, vocabulary_size: 2048, context_length: 256, hidden_size: 128, layers: 4, estimated_peak_ram_bytes: 1024*1024*1024 },
+            Self::Balanced => TrainingCapacity { max_training_bytes: 32*1024*1024, max_validation_bytes: 8*1024*1024, max_test_bytes: 8*1024*1024, vocabulary_size: 2048, context_length: 256, hidden_size: 128, layers: 4, estimated_peak_ram_bytes: 1024*1024*1024 },
             Self::HighCapacity => TrainingCapacity { max_training_bytes: 64*1024*1024, max_validation_bytes: 16*1024*1024, max_test_bytes: 16*1024*1024, vocabulary_size: 4096, context_length: 512, hidden_size: 256, layers: 6, estimated_peak_ram_bytes: 3*1024*1024*1024 },
         }
     }
@@ -55,7 +55,25 @@ pub fn assess_memory(profile: TrainingProfile, available_memory_bytes: u64) -> C
         assert_eq!(assess_memory(TrainingProfile::LowMemory, 1024*1024*1024), CapacityDecision::Fits);
     }
     #[test] fn profile_limits_are_monotonic() {
-        assert!(TrainingProfile::LowMemory.capacity().max_training_bytes < TrainingProfile::Balanced.capacity().max_training_bytes);
-        assert!(TrainingProfile::Balanced.capacity().max_training_bytes < TrainingProfile::HighCapacity.capacity().max_training_bytes);
+        let low = TrainingProfile::LowMemory.capacity();
+        let balanced = TrainingProfile::Balanced.capacity();
+        let high = TrainingProfile::HighCapacity.capacity();
+
+        assert!(low.max_training_bytes < balanced.max_training_bytes);
+        assert!(balanced.max_training_bytes < high.max_training_bytes);
+        assert!(low.max_validation_bytes < balanced.max_validation_bytes);
+        assert!(balanced.max_validation_bytes < high.max_validation_bytes);
+        assert!(low.max_test_bytes < balanced.max_test_bytes);
+        assert!(balanced.max_test_bytes < high.max_test_bytes);
+        assert!(low.vocabulary_size < balanced.vocabulary_size);
+        assert!(balanced.vocabulary_size < high.vocabulary_size);
+        assert!(low.context_length < balanced.context_length);
+        assert!(balanced.context_length < high.context_length);
+        assert!(low.hidden_size < balanced.hidden_size);
+        assert!(balanced.hidden_size < high.hidden_size);
+        assert!(low.layers < balanced.layers);
+        assert!(balanced.layers < high.layers);
+        assert!(low.estimated_peak_ram_bytes < balanced.estimated_peak_ram_bytes);
+        assert!(balanced.estimated_peak_ram_bytes < high.estimated_peak_ram_bytes);
     }
 }
