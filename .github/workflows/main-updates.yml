@@ -83,6 +83,33 @@ jobs:
             cp target/release/dragon-updater dist/dragon-updater-linux-x86_64
             chmod +x dist/dragon-"$VERSION"-linux-x86_64 dist/dragon-updater-linux-x86_64
           fi
+      - name: Package Windows bootstrap archive
+        if: matrix.target == 'windows-x86_64'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.build_version }}
+        run: |
+          $bundle = "dist/bootstrap/Dragon-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force $bundle | Out-Null
+          Copy-Item target/release/dragon.exe "$bundle/dragon.exe"
+          Copy-Item target/release/dragon-updater.exe "$bundle/dragon-updater.exe"
+          Copy-Item README.md "$bundle/README.md"
+          Copy-Item docs/UPDATER-BOOTSTRAP.md "$bundle/UPDATER-BOOTSTRAP.md"
+          Compress-Archive -Path "$bundle/*" -DestinationPath "dist/dragon-$env:VERSION-windows-x86_64-bootstrap.zip"
+          Remove-Item -Recurse -Force dist/bootstrap
+      - name: Package Linux bootstrap archive
+        if: matrix.target == 'linux-x86_64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.build_version }}
+        run: |
+          mkdir -p dist/bootstrap
+          cp target/release/dragon dist/bootstrap/dragon
+          cp target/release/dragon-updater dist/bootstrap/dragon-updater
+          cp README.md docs/UPDATER-BOOTSTRAP.md dist/bootstrap/
+          chmod +x dist/bootstrap/dragon dist/bootstrap/dragon-updater
+          tar -czf "dist/dragon-$VERSION-linux-x86_64-bootstrap.tar.gz" -C dist/bootstrap .
+          rm -rf dist/bootstrap
       - uses: actions/upload-artifact@v4
         with:
           name: dragon-${{ matrix.target }}
