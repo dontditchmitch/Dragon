@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
                 std::sync::Arc::new(assistant::NoModel::load_failed(&message))
             }
         };
-    let assistant=assistant::Assistant::new_with_data_dir(&database,identity.instance_id,model,&paths.data).context("start assistant worker")?;
+    let mut assistant=assistant::Assistant::new_with_data_dir(&database,identity.instance_id,model,&paths.data).context("start assistant worker")?;
     if let Some(profile_id) = settings.active_personality_id.as_deref() {
         if let Err(error) = assistant.set_active_personality(Some(profile_id)) {
             tracing::warn!(profile_id, error=%error, "saved Assistant personality is unavailable; using Dragon default");
