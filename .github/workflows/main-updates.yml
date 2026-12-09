@@ -28,9 +28,30 @@ jobs:
       - name: Run all tests
         run: cargo test --all-targets
 
+  prepare-key:
+    name: Derive updater trust key
+    runs-on: ubuntu-latest
+    outputs:
+      public_key: ${{ steps.key.outputs.public_key }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ed25519 tooling
+        run: python -m pip install -r scripts/requirements-release.txt
+      - name: Derive public key from configured signing secret
+        id: key
+        env:
+          DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
+        run: |
+          test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Configure DRAGON_UPDATE_SIGNING_KEY_HEX in repository Actions secrets."; exit 1; }
+          PUBLIC_KEY=$(python -c "import os; from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from cryptography.hazmat.primitives import serialization; seed=bytes.fromhex(os.environ['DRAGON_UPDATE_SIGNING_KEY_HEX'].strip()); assert len(seed)==32; print(Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex())")
+          echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.target }}
-    needs: validate
+    needs: [validate, prepare-key]
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +62,7 @@ jobs:
             target: linux-x86_64
     runs-on: ${{ matrix.os }}
     env:
-      DRAGON_UPDATE_PUBLIC_KEY_HEX: ${{ vars.DRAGON_UPDATE_PUBLIC_KEY_HEX }}
+      DRAGON_UPDATE_PUBLIC_KEY_HEX: ${{ needs.prepare-key.outputs.public_key }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -119,7 +140,7 @@ jobs:
 
   publish:
     name: Publish signed rolling update
-    needs: build
+    needs: [build, prepare-key]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,11 +157,10 @@ jobs:
       - name: Sign manifests and verify configured trust key
         env:
           DRAGON_UPDATE_SIGNING_KEY_HEX: ${{ secrets.DRAGON_UPDATE_SIGNING_KEY_HEX }}
-          EXPECTED_PUBLIC_KEY: ${{ vars.DRAGON_UPDATE_PUBLIC_KEY_HEX }}
+          EXPECTED_PUBLIC_KEY: ${{ needs.prepare-key.outputs.public_key }}
         shell: bash
         run: |
           test -n "$DRAGON_UPDATE_SIGNING_KEY_HEX" || { echo "::error::Configure DRAGON_UPDATE_SIGNING_KEY_HEX in repository Actions secrets."; exit 1; }
-          test -n "$EXPECTED_PUBLIC_KEY" || { echo "::error::Configure DRAGON_UPDATE_PUBLIC_KEY_HEX in repository Actions variables."; exit 1; }
           BASE_VERSION=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")
           BUILD_VERSION="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
           python scripts/create_update_manifests.py \
