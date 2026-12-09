@@ -72,6 +72,7 @@ pub struct DragonApp {
     sft_prepare_status: Option<String>,
     sft_training_approved: bool,
     personality_preference_input: String,
+    personality_correction_input: String,
 }
 
 impl DragonApp {
@@ -114,6 +115,7 @@ impl DragonApp {
             sft_contains_private: false, sft_private_authorized: false,
             sft_prepare_job: None, sft_prepare_status: None, sft_training_approved: false,
             personality_preference_input: String::new(),
+            personality_correction_input: String::new(),
         }
     }
 
@@ -400,6 +402,28 @@ impl DragonApp {
                 match self.assistant.add_learned_preference(&self.personality_preference_input) {
                     Ok(()) => { self.personality_preference_input.clear(); self.assistant.notice = Some("Approved preference saved to the active personality.".into()); },
                     Err(error) => self.assistant.notice = Some(format!("Could not save preference: {error:#}")),
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.label("Correct Dragon's latest reply (saved as an approved example; no immediate weight changes):");
+            ui.add(egui::TextEdit::multiline(&mut self.personality_correction_input)
+                .desired_width(f32::INFINITY)
+                .desired_rows(3)
+                .hint_text("Write the response Dragon should have given"));
+            if ui.button("Save approved correction").clicked() {
+                let latest_user = self.assistant.messages.iter().rev()
+                    .find(|message| message.role == crate::assistant::ChatRole::User)
+                    .map(|message| message.content.clone());
+                match latest_user {
+                    Some(user_message) => match self.assistant.add_response_correction(&user_message, &self.personality_correction_input) {
+                        Ok(()) => {
+                            self.personality_correction_input.clear();
+                            self.assistant.notice = Some("Correction saved to this personality as a reusable example. Model weights were not changed.".into());
+                        }
+                        Err(error) => self.assistant.notice = Some(format!("Could not save correction: {error:#}")),
+                    },
+                    None => self.assistant.notice = Some("There is no user message in this conversation to correct.".into()),
                 }
             }
 
