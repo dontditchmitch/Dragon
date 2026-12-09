@@ -941,6 +941,16 @@ mod tests {
         assistant.approve_conversation_learning().unwrap();
         let saved_again = load_personality_profiles(&data_dir).unwrap();
         assert_eq!(saved_again[0].conversation_examples.len(), 3);
+
+        assistant.add_response_correction("How are you?", "I am doing well, thank you.").unwrap();
+        let corrected = load_personality_profiles(&data_dir).unwrap();
+        assert_eq!(corrected[0].conversation_examples.len(), 4);
+        let correction = corrected[0].conversation_examples.last().unwrap();
+        assert_eq!(correction.thread_name, "User-approved response correction");
+        assert_eq!(correction.turns[0].text, "How are you?");
+        assert_eq!(correction.turns[1].text, "I am doing well, thank you.");
+        assert!(assistant.add_response_correction(" ", "answer").is_err());
+        assert!(assistant.add_response_correction("question", " ").is_err());
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
