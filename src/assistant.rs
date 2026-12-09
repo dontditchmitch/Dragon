@@ -399,7 +399,7 @@ impl Assistant {
             let dialogue = history.iter().map(|turn| {
                 let speaker = if turn.speaker == "user" { "User" } else { "Character" };
                 format!("{speaker}: {}", turn.text)
-            }).collect::<Vec<_>>().join("\\n");
+            }).collect::<Vec<_>>().join("\n");
             let instruction = format!("You are speaking as {}. Follow these character instructions.\\n{}\\n{}\\n\\nConversation:\\n{}\\n\\nRespond as {}.", profile.name, profile.core_instructions, profile.writing_instructions, dialogue, profile.name);
             let record = serde_json::json!({
                 "instruction": instruction, "response": response.text,
@@ -415,7 +415,7 @@ impl Assistant {
         let parent = output_path.parent().filter(|path| !path.as_os_str().is_empty()).ok_or_else(|| anyhow::anyhow!("export path must include a parent directory"))?;
         std::fs::create_dir_all(parent).with_context(|| format!("could not create {}", parent.display()))?;
         let temp = parent.join(format!(".personality-export-{}.tmp", Uuid::new_v4()));
-        let bytes = lines.join("\\n") + "\\n";
+        let bytes = lines.join("\n") + "\n";
         std::fs::write(&temp, bytes).with_context(|| format!("could not write {}", temp.display()))?;
         if let Err(error) = std::fs::rename(&temp, output_path) { let _ = std::fs::remove_file(&temp); return Err(error).with_context(|| format!("could not finalize {}", output_path.display())); }
         Ok(lines.len())
