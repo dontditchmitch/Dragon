@@ -45,6 +45,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Read package version and create build version
         id: meta
         shell: bash
@@ -65,7 +68,7 @@ jobs:
       - name: Build Dragon and updater
         env:
           DRAGON_BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
-        run: cargo build --locked --release --bin dragon --bin dragon-updater
+        run: cargo build --release --bin dragon --bin dragon-updater
       - name: Package executables
         shell: bash
         env:
