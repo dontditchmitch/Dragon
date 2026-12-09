@@ -57,10 +57,19 @@ impl Tensor2D {
             return Err(TensorError::ShapeMismatch { left:(self.rows,self.cols), right:(other.rows,other.cols) });
         }
         let mut out = Self::zeros(self.rows, other.cols)?;
-        for i in 0..self.rows { for k in 0..self.cols {
-            let a = self.data[i*self.cols+k];
-            for j in 0..other.cols { out.data[i*other.cols+j] += a*other.data[k*other.cols+j]; }
-        }}
+        let output_width = other.cols;
+        for row in 0..self.rows {
+            let left_row = &self.data[row * self.cols..(row + 1) * self.cols];
+            let output_row = &mut out.data[row * output_width..(row + 1) * output_width];
+            for (inner, left_value) in left_row.iter().copied().enumerate() {
+                let right_row = &other.data[
+                    inner * output_width..(inner + 1) * output_width
+                ];
+                for (output, right_value) in output_row.iter_mut().zip(right_row) {
+                    *output += left_value * right_value;
+                }
+            }
+        }
         Ok(out)
     }
     /// RMS-normalize each row independently; learned scale is applied by the model layer.
@@ -114,6 +123,16 @@ mod tests {
         let a=Tensor2D::from_vec(2,3,vec![1.,2.,3.,4.,5.,6.]).unwrap();
         let b=Tensor2D::from_vec(3,2,vec![7.,8.,9.,10.,11.,12.]).unwrap();
         assert_eq!(a.matmul(&b).unwrap().as_slice(), &[58.,64.,139.,154.]);
+    }
+    #[test] fn matmul_handles_single_row_and_non_square_dimensions() {
+        let a = Tensor2D::from_vec(1, 3, vec![2.0, -1.0, 4.0]).unwrap();
+        let b = Tensor2D::from_vec(3, 4, vec![
+            1.0, 2.0, 3.0, 4.0,
+            0.0, 1.0, 0.0, 1.0,
+            2.0, 0.0, -1.0, 3.0,
+        ]).unwrap();
+        let result = a.matmul(&b).unwrap();
+        assert_eq!(result.as_slice(), &[10.0, 3.0, 2.0, 19.0]);
     }
     #[test] fn matmul_rejects_bad_shapes(){
         let a=Tensor2D::zeros(2,3).unwrap(); let b=Tensor2D::zeros(2,2).unwrap();
