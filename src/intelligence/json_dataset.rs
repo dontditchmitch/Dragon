@@ -147,7 +147,12 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     let bytes = fs::read(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| JsonImportError::Invalid(format!("source is not UTF-8: {e}")))?;
     let mut warnings = Vec::new();
-    let (values, format): (Vec<Value>, String) = if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl")) {
+    let force_jsonl = path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl"));
+    let parsed_document = if force_jsonl { None } else { serde_json::from_str::<Value>(text).ok() };
+    let (values, format): (Vec<Value>, String) = if let Some(root) = parsed_document {
+        check_depth(&root, 0)?;
+        (collect_values(&root, mapping)?.into_iter().cloned().collect(), "JSON".into())
+    } else {
         let mut values = Vec::new();
         for (line_no, line) in text.lines().enumerate() {
             if line.trim().is_empty() { continue; }
@@ -155,6 +160,11 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
             check_depth(&value, 0)?;
             values.push(value);
             if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
+        }
+        if !force_jsonl { warnings.push("The file was not a single JSON document; detected newline-delimited JSON by content.".into()); }
+        (values, "JSONL".into())
+    };
+    if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
         }
         (values, "JSONL".into())
     } else {
