@@ -47,7 +47,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self { Self { display_name:"Dragon".into(), cpu_worker_limit:1,
         allow_internet_research:true, file_server_enabled:false, require_approval_for_destructive_actions:true,
-        auto_update_enabled:false, update_manifest_url:String::new(), update_public_key_hex:String::new(),
+        auto_update_enabled:true,
+        update_manifest_url:env!("DRAGON_UPDATE_MANIFEST_URL").into(),
+        update_public_key_hex:env!("DRAGON_UPDATE_PUBLIC_KEY_HEX").into(),
         update_channel:"stable".into(), generation_temperature:0.7, generation_top_p:0.9,
         generation_repetition_penalty:1.12, generation_seed:42, active_personality_id:None } }
 }
