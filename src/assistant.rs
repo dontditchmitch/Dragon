@@ -902,6 +902,7 @@ mod tests {
             conversation_examples: vec![PersonalityExample {
                 thread_id: "imported-1".into(),
                 thread_name: "Imported sample".into(),
+                training_approved: false,
                 turns: vec![
                     PersonalityTurn { speaker: "user".into(), text: "Good morning.".into() },
                     PersonalityTurn { speaker: "character".into(), text: "Good morning. How may I help?".into() },
