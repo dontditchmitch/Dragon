@@ -334,14 +334,20 @@ fn train_and_evaluate(
     };
 
     let model_config = model.config();
-    if model_config.vocab_size != tokenizer.vocabulary_size()
-        || model_config.context_length != 128
-        || model_config.hidden_size != 96
-        || model_config.num_layers != 3
-        || model_config.num_attention_heads != 4
-        || model_config.intermediate_size != 192
-    {
-        return Err("checkpoint architecture does not match the saved Dragon CPU training profile".into());
+    let common_architecture = model_config.vocab_size == tokenizer.vocabulary_size()
+        && model_config.context_length == 128
+        && model_config.num_attention_heads == 4;
+    let current_architecture = common_architecture
+        && model_config.hidden_size == 96
+        && model_config.num_layers == 3
+        && model_config.intermediate_size == 192;
+    // Preserve resumability for runs created before the capacity increase.
+    let legacy_architecture = common_architecture
+        && model_config.hidden_size == 64
+        && model_config.num_layers == 2
+        && model_config.intermediate_size == 128;
+    if !current_architecture && !legacy_architecture {
+        return Err("checkpoint architecture does not match a supported Dragon CPU training profile".into());
     }
     let expected_optimizer_config = TrainingConfig {
         learning_rate: 3e-4,
