@@ -996,6 +996,17 @@ mod tests {
         assert_eq!(correction.thread_name, "User-approved response correction");
         assert_eq!(correction.turns[0].text, "How are you?");
         assert_eq!(correction.turns[1].text, "I am doing well, thank you.");
+        assert!(correction.training_approved);
+        assert!(!corrected[0].conversation_examples[0].training_approved);
+        assistant.set_personality_example_training_approval(0, true).unwrap();
+        let export_path = data_dir.join("datasets").join("approved.jsonl");
+        let exported = assistant.export_approved_personality_examples(&export_path).unwrap();
+        assert_eq!(exported, 4);
+        let exported_lines = std::fs::read_to_string(&export_path).unwrap();
+        let records = exported_lines.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(records.len(), 4);
+        assert!(records.iter().all(|record| record["contains_private_data"] == true));
+        assert!(records.iter().any(|record| record["source_id"].as_str().unwrap().contains("imported-1")));
         assert!(assistant.add_response_correction(" ", "answer").is_err());
         assert!(assistant.add_response_correction("question", " ").is_err());
         let _ = std::fs::remove_dir_all(data_dir);
