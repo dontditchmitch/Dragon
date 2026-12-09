@@ -16,6 +16,9 @@ The output directory contains train.txt, validation.txt, test.txt, and dataset-m
 
 ## Supported formats and current boundaries
 
+- JSON/JSONL structured preview API: the intelligence module exports `preview_json_dataset` and `JsonFieldMapping`. It supports arrays, common `records`/`data`/`examples` containers, dotted nested paths, instruction/response, question/answer, user/assistant message pairs, and simple knowledge records. It enforces a 32 MiB input limit, 100,000-record limit, and 32-level nesting limit. Unmapped records are reported as warnings. This API currently previews normalized examples only; the desktop Training page does not yet expose JSON field mapping or write these records into the existing SFT preparation flow.
+- Capacity policy API: `TrainingProfile` exposes Low Memory (default), Balanced, and High Capacity limits plus a RAM safety assessment. These are policy primitives only; the current pretraining/SFT workers still use their existing fixed architecture and byte limits until profile selection is integrated into the trainer and UI. Estimated memory is a guardrail, not a guarantee.
+
 - Generic pretraining: UTF-8 .txt, .md, and .csv files, including recursively scanned folders.
 - Instruction fine-tuning: .jsonl is routed to the existing curated instruction-dataset preparation flow. It still requires the expected instruction/response schema and an evaluated Dragon pretraining run.
 - PDF, DOCX, ZIP archives, binary documents, and other formats are not currently extracted by the importer. Convert them to supported UTF-8 text first.
