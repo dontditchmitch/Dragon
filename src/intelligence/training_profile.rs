@@ -22,7 +22,7 @@ pub struct TrainingCapacity {
 impl TrainingProfile {
     pub fn capacity(self) -> TrainingCapacity {
         match self {
-            Self::LowMemory => TrainingCapacity { max_training_bytes: 2*1024*1024, max_validation_bytes: 512*1024, max_test_bytes: 512*1024, vocabulary_size: 512, context_length: 128, hidden_size: 64, layers: 2, estimated_peak_ram_bytes: 256*1024*1024 },
+            Self::LowMemory => TrainingCapacity { max_training_bytes: 16*1024*1024, max_validation_bytes: 4*1024*1024, max_test_bytes: 4*1024*1024, vocabulary_size: 1024, context_length: 128, hidden_size: 96, layers: 3, estimated_peak_ram_bytes: 512*1024*1024 },
             Self::Balanced => TrainingCapacity { max_training_bytes: 16*1024*1024, max_validation_bytes: 4*1024*1024, max_test_bytes: 4*1024*1024, vocabulary_size: 2048, context_length: 256, hidden_size: 128, layers: 4, estimated_peak_ram_bytes: 1024*1024*1024 },
             Self::HighCapacity => TrainingCapacity { max_training_bytes: 64*1024*1024, max_validation_bytes: 16*1024*1024, max_test_bytes: 16*1024*1024, vocabulary_size: 4096, context_length: 512, hidden_size: 256, layers: 6, estimated_peak_ram_bytes: 3*1024*1024*1024 },
         }
