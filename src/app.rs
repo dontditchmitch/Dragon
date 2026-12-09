@@ -3,7 +3,7 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
-    intelligence::{prepare_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, prepare_instruction_dataset, InstructionDatasetRequest},
+    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, prepare_instruction_dataset, InstructionDatasetRequest},
     intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
     intelligence::{InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig, promote_instruction_candidate},
 };
@@ -34,6 +34,7 @@ pub struct DragonApp {
     dataset_contains_private: bool,
     dataset_private_authorized: bool,
     dataset_status: Option<String>,
+    dataset_training_approved: bool,
     /// Receives the final status of a background dataset-preparation run.
     dataset_job: Option<std::sync::mpsc::Receiver<String>>,
     training_job: Option<TrainingJob>,
@@ -83,6 +84,7 @@ impl DragonApp {
             dataset_contains_private: false,
             dataset_private_authorized: false,
             dataset_status: None,
+            dataset_training_approved: false,
             dataset_job: None,
             training_job: None,
             training_status: "No training run started".into(),
@@ -736,7 +738,8 @@ impl DragonApp {
                         self.dataset_output_dir = paths.data.join("datasets").join(if slug.is_empty() { "imported-corpus".into() } else { slug }).display().to_string();
                     }
                 }
-                self.dataset_status = Some(format!("Added {} supported text file(s). Review the source/license details, then prepare the dataset.", text_files.len()));
+                self.dataset_training_approved = false;
+                self.dataset_status = Some(format!("Received {} supported text file(s). Complete the source/license details and prepare; Dragon will then evaluate the dataset before asking to train.", text_files.len()));
             }
             if let Some(path) = instruction_files.first() {
                 self.sft_input_jsonl = path.display().to_string();
@@ -755,7 +758,7 @@ impl DragonApp {
                 ui.label("Drop .txt, .md, or .csv files, or folders containing them. Folders are scanned recursively.");
                 ui.label("A .jsonl file is routed to supervised instruction fine-tuning (step 3).");
             }
-            ui.label("Import is local and does not train automatically. Dragon prepares and reports the dataset; you explicitly start training after reviewing its provenance.");
+            ui.label("Import is local. After preparation Dragon automatically verifies the manifest, split hashes, record counts, duplicates, and trainer size limits. It then asks before training; no weights change without your approval.");
         });
         ui.add_space(6.0);
         ui.group(|ui| {
@@ -851,19 +854,30 @@ impl DragonApp {
                 .name("dragon-dataset-prepare".into())
                 .spawn(move || {
                     let status = match prepare_dataset(&request) {
-                        Ok(summary) => format!(
-                            "Prepared: {} records kept, {} duplicates removed. Train {}, validation {}, test {}. Manifest: {}",
-                            summary.records_kept, summary.duplicates_removed, summary.train_records,
-                            summary.validation_records, summary.test_records, summary.manifest_path.display()
-                        ),
+                        Ok(summary) => match evaluate_prepared_dataset(&request.output_dir) {
+                        Ok(evaluation) => {
+                            let warning_text = if evaluation.warnings.is_empty() {
+                                "No dataset-size or duplicate warnings.".to_owned()
+                            } else { format!("Warnings: {}", evaluation.warnings.join(" ")) };
+                            format!(
+                                "EVALUATION_PASSED: Automatic evaluation passed. {} unique records from {} source records; {} duplicates removed. Split sizes: train {} bytes ({} records), validation {} bytes ({} records), test {} bytes ({} records). {} Review provenance, then choose whether to train. Manifest: {}",
+                                evaluation.records_kept, evaluation.records_seen, evaluation.duplicates_removed,
+                                evaluation.train_bytes, summary.train_records, evaluation.validation_bytes,
+                                summary.validation_records, evaluation.test_bytes, summary.test_records,
+                                warning_text, summary.manifest_path.display()
+                            )
+                        }
+                        Err(error) => format!("EVALUATION_FAILED: Preparation completed, but automatic evaluation failed: {error}. Training is blocked until corrected."),
+                    },
                         Err(error) => format!("Dataset preparation failed: {error}"),
                     };
                     let _ = sender.send(status);
                 });
             match spawned {
                 Ok(_) => {
+                    self.dataset_training_approved = false;
                     self.dataset_job = Some(receiver);
-                    self.dataset_status = Some("Preparing dataset… this can take a while for large files.".into());
+                    self.dataset_status = Some("Preparing and automatically evaluating dataset… this can take a while for large files.".into());
                 }
                 Err(error) => self.dataset_status = Some(format!("Could not start dataset preparation: {error}")),
             }
@@ -871,6 +885,18 @@ impl DragonApp {
         if let Some(status) = &self.dataset_status {
             ui.add_space(6.0);
             ui.label(status);
+            if status.starts_with("EVALUATION_PASSED:") {
+                if !self.dataset_training_approved {
+                    if ui.button("Yes — train on this evaluated dataset").clicked() {
+                        self.dataset_training_approved = true;
+                        self.training_status = "Dataset approved. Training can now be started below.".into();
+                    }
+                } else {
+                    ui.label("Dataset approved for training. Use Start training below when ready.");
+                }
+            } else if status.starts_with("EVALUATION_FAILED:") {
+                ui.colored_label(egui::Color32::from_rgb(200, 80, 60), "Training is blocked because automatic evaluation did not pass.");
+            }
         }
 
         ui.add_space(10.0);
@@ -884,8 +910,10 @@ impl DragonApp {
         let steps = self.training_steps.trim().parse::<u64>().ok()
             .filter(|value| (1..=100_000).contains(value));
         let dataset_dir = std::path::PathBuf::from(self.dataset_output_dir.trim());
-        let dataset_ready = ["dataset-manifest.json", "train.txt", "validation.txt", "test.txt"]
-            .iter().all(|name| dataset_dir.join(name).is_file());
+        let dataset_ready = self.dataset_training_approved
+            && self.dataset_status.as_deref().is_some_and(|status| status.starts_with("EVALUATION_PASSED:"))
+            && ["dataset-manifest.json", "train.txt", "validation.txt", "test.txt"]
+                .iter().all(|name| dataset_dir.join(name).is_file());
         let mut start_training = false;
         let mut pause_training = false;
         let mut resume_training = false;
@@ -898,7 +926,7 @@ impl DragonApp {
             if self.training_job.is_none() {
                 start_training = ui.add_enabled(
                     steps.is_some() && dataset_ready && self.dataset_job.is_none() && !self.dataset_output_dir.trim().is_empty(),
-                    egui::Button::new("Start training")
+                    egui::Button::new("Start training (approved dataset)")
                 ).clicked();
             } else {
                 if self.training_paused {
