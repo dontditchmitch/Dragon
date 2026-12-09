@@ -60,11 +60,32 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
  let dir=dir.as_ref();let active=active.as_ref();let m=manifest(dir)?;if m.status!="evaluated"||!m.validation_loss.is_some_and(f32::is_finite)||!m.test_loss.is_some_and(f32::is_finite){return Err("only fully evaluated SFT candidates can be promoted".into())}
  let tb=read(&dir.join("tokenizer.json"),LIMIT)?;let tok:Tokenizer=serde_json::from_slice(&tb).map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("SFT manifest integrity check failed".into())}
  let state=load_checkpoint(dir.join("model.ckpt"),&th,&m.instruction_sha256)?;
+ let dataset:InstructionDatasetManifest=serde_json::from_slice(&ib).map_err(|e|e.to_string())?;
+ // Re-validate the complete immutable dataset and source checkpoint at promotion
+ // time. An evaluated run can sit on disk for a while; never trust mutable files
+ // merely because the run manifest still says "evaluated".
+ let _train=load_supervised_split(dir.join("train.jsonl"),&m.train_sha256,&tok,SEQ,&dataset).map_err(|e|e.to_string())?;
+ let validation=load_supervised_split(dir.join("validation.jsonl"),&m.validation_sha256,&tok,SEQ,&dataset).map_err(|e|e.to_string())?;
+ let test=load_supervised_split(dir.join("test.jsonl"),&m.test_sha256,&tok,SEQ,&dataset).map_err(|e|e.to_string())?;
+ let source_run:serde_json::Value=serde_json::from_slice(&read(&m.source.join("run.json"),65536)?).map_err(|e|format!("source run manifest is invalid: {e}"))?;
+ if source_run["status"]!="evaluated"{return Err("SFT source is no longer an evaluated pretraining candidate".into())}
+ let source_checkpoint=read(&m.source.join("model.ckpt"),512*1024*1024)?;
+ if hex::encode(Sha256::digest(&source_checkpoint))!=m.source_sha256{return Err("SFT source checkpoint changed after candidate evaluation".into())}
+ let source_manifest=read(&m.source.join("dataset-manifest.json"),LIMIT)?;
+ let source_hash=hex::encode(Sha256::digest(&source_manifest));
+ let source_state=load_checkpoint(m.source.join("model.ckpt"),&th,&source_hash).map_err(|e|format!("SFT source checkpoint verification failed: {e}"))?;
+ if source_state.model.config()!=state.model.config(){return Err("SFT candidate architecture no longer matches its source model".into())}
+ let verified_validation=evaluate_instruction_corpus(&state.model,&validation)?;
+ let verified_test=evaluate_instruction_corpus(&state.model,&test)?;
+ let recorded_validation=m.validation_loss.ok_or("candidate has no recorded validation loss")?;
+ let recorded_test=m.test_loss.ok_or("candidate has no recorded test loss")?;
+ if !verified_validation.is_finite()||!verified_test.is_finite()|| (verified_validation-recorded_validation).abs()>1e-3 || (verified_test-recorded_test).abs()>1e-3 {
+  return Err("SFT candidate evaluation no longer matches its recorded metrics; refusing promotion".into())
+ }
  // If an active model exists, compare both checkpoints on the exact same held-out
  // response-only test split before replacing it. A candidate that regresses by more
  // than a small numerical tolerance is rejected; the active model remains untouched.
  if active.exists(){
-  let test=load_supervised_split(dir.join("test.jsonl"),&m.test_sha256,&tok,SEQ,&serde_json::from_slice::<InstructionDatasetManifest>(&ib).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
   let active_tok_bytes=read(&active.join("tokenizer.json"),LIMIT)?;
   let active_tok:Tokenizer=serde_json::from_slice(&active_tok_bytes).map_err(|e|format!("active tokenizer is invalid: {e}"))?;
   if tokenizer_fingerprint(&active_tok)?!=th{return Err("active model tokenizer differs from the SFT candidate; refusing an unevaluated replacement".into())}
