@@ -161,9 +161,9 @@ fn preview_text_conversation(
         };
         if let Some((speaker, content)) = labelled {
             let role = speaker.to_ascii_lowercase();
-            let normalized = if ["user", "human", "you", "human user"].contains(&role.as_str()) {
+            let normalized = if ["user", "human", "you", "human user", "{{user}}", "{{user_name}}"].contains(&role.as_str()) {
                 "user".to_owned()
-            } else if ["assistant", "ai", "bot", "character", "system assistant"].contains(&role.as_str()) {
+            } else if ["assistant", "ai", "bot", "character", "system assistant", "{{char}}", "{{character}}", "{{assistant}}"].contains(&role.as_str()) {
                 "character".to_owned()
             } else {
                 if !saw_explicit_character && character_name == path.file_stem().and_then(|v| v.to_str()).unwrap_or("Imported character") {
@@ -254,6 +254,57 @@ fn preview_text_conversation(
     })
 }
 
+fn preview_character_card(
+    path: &Path, root: &Value, default_source: &str, default_license: &str,
+) -> Result<Option<JsonDatasetPreview>, JsonImportError> {
+    let data = root.get("data").unwrap_or(root);
+    let is_character_card = root.get("spec").and_then(Value::as_str).is_some_and(|v| v.starts_with("chara_card"))
+        || (data.get("name").and_then(Value::as_str).is_some()
+            && (data.get("personality").is_some() || data.get("description").is_some())
+            && (data.get("mes_example").is_some() || root.get("spec").is_some()));
+    if !is_character_card { return Ok(None); }
+    let name = data.get("name").and_then(Value::as_str).unwrap_or("Imported character").trim();
+    let description = data.get("description").and_then(Value::as_str).unwrap_or("");
+    let personality = data.get("personality").and_then(Value::as_str).unwrap_or("");
+    let scenario = data.get("scenario").and_then(Value::as_str).unwrap_or("");
+    let system_prompt = data.get("system_prompt").and_then(Value::as_str).unwrap_or("");
+    let writing = data.get("post_history_instructions").and_then(Value::as_str).unwrap_or("");
+    let examples = data.get("mes_example").and_then(Value::as_str).unwrap_or("");
+    let mut profile = PersonalityProfile {
+        profile_id: slug_text(&format!("{}-{}", name, path.file_stem().and_then(|v| v.to_str()).unwrap_or("character-card"))),
+        name: name.to_owned(),
+        core_instructions: [description, personality, scenario, system_prompt].into_iter()
+            .filter(|v| !v.trim().is_empty()).collect::<Vec<_>>().join("\n"),
+        writing_instructions: writing.to_owned(),
+        learned_preferences: Vec::new(), conversation_examples: Vec::new(),
+        imported_thread_count: 0, imported_exchange_count: 0,
+        source_format: root.get("spec").and_then(Value::as_str).unwrap_or("JSON character card").to_owned(),
+        contains_private_data: true,
+    };
+    let mut records = Vec::new();
+    let mut warnings = Vec::new();
+    if !examples.trim().is_empty() {
+        let dialogue = format!("Character: {name}\nDescription: {description}\nPersonality: {personality}\nRole instructions: {system_prompt}\nWriting instructions: {writing}\n{}",
+            examples.replace("{{user}}", "User").replace("{{char}}", name)
+                .replace("{{assistant}}", name).replace("<START>", ""));
+        let parsed = preview_text_conversation(path, &dialogue, default_source, default_license)?;
+        records = parsed.records;
+        warnings.extend(parsed.warnings);
+        if let Some(extracted) = parsed.personality_profiles.into_iter().next() {
+            profile.conversation_examples = extracted.conversation_examples;
+            profile.imported_thread_count = extracted.imported_thread_count;
+            profile.imported_exchange_count = extracted.imported_exchange_count;
+        }
+    }
+    if records.is_empty() {
+        warnings.push("Character card traits were extracted into Personality. No complete user/character example pairs were found for supervised training.".into());
+    }
+    Ok(Some(JsonDatasetPreview {
+        source_path: path.to_path_buf(), format: "JSON character card".into(),
+        records, warnings, personality_profiles: vec![profile],
+    }))
+}
+
 fn parse_record(value: &Value, mapping: &JsonFieldMapping, index: usize, default_source: &str, default_license: &str) -> Result<Vec<JsonTrainingRecord>, JsonImportError> {
     if let Some(messages_path) = &mapping.messages {
         if let Some(messages) = at_path(value, messages_path).and_then(Value::as_array) {
@@ -311,6 +362,7 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     let mut personality_profiles = Vec::new();
     let (values, format): (Vec<Value>, String) = if let Some(root) = parsed_document {
         check_depth(&root, 0)?;
+        if let Some(card) = preview_character_card(path, &root, default_source, default_license)? { return Ok(card); }
         if root.get("formatName").and_then(Value::as_str) == Some("dexie") {
             let imported = import_dexie_export(&root).map_err(JsonImportError::Invalid)?
                 .ok_or_else(|| JsonImportError::Invalid("Dexie export could not be recognized".into()))?;
@@ -322,7 +374,7 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
                 source: default_source.to_owned(), license: default_license.to_owned(), kind: JsonDatasetKind::Conversation,
             }).collect::<Vec<_>>();
             if records.is_empty() {
-                return Err(JsonImportError::Invalid("Dexie export contains character profiles but no usable user/character exchanges".into()));
+                warnings.push("Character profiles were found, but no complete user/character exchanges were available for supervised training.".into());
             }
             return Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format: "Dexie conversation + personality".into(), records, warnings, personality_profiles });
         }
@@ -443,6 +495,24 @@ pub fn prepare_json_instruction_dataset(
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
         assert_eq!(preview.records[0].kind, JsonDatasetKind::Knowledge);
         assert!(preview.personality_profiles.is_empty());
+        let _ = fs::remove_file(p);
+    }
+
+    #[test] fn imports_sillytavern_character_card_traits_and_examples() {
+        let p = fixture("character-card", r#"{"spec":"chara_card_v2","data":{"name":"Angela","description":"A meticulous archivist.","personality":"Calm and observant.","scenario":"A quiet library.","system_prompt":"Stay in character.","post_history_instructions":"Speak politely.","mes_example":"<START>\\n{{user}}: Hello.\\n{{char}}: Good morning."}}"#);
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
+        assert_eq!(preview.format, "JSON character card");
+        assert_eq!(preview.personality_profiles[0].name, "Angela");
+        assert!(preview.personality_profiles[0].core_instructions.contains("Calm"));
+        assert_eq!(preview.records.len(), 1);
+        let _ = fs::remove_file(p);
+    }
+
+    #[test] fn imports_character_card_traits_without_fabricating_training_pairs() {
+        let p = fixture("character-card-only", r#"{"spec":"chara_card_v2","data":{"name":"Angela","description":"An archivist.","personality":"Careful and thoughtful."}}"#);
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
+        assert!(preview.records.is_empty());
+        assert_eq!(preview.personality_profiles.len(), 1);
         let _ = fs::remove_file(p);
     }
 
