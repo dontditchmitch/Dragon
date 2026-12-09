@@ -125,6 +125,16 @@ jobs:
             --dist dist
           ACTUAL_PUBLIC_KEY=$(tr -d '\r\n' < dist/UPDATE-PUBLIC-KEY.txt)
           test "$ACTUAL_PUBLIC_KEY" = "$EXPECTED_PUBLIC_KEY" || { echo "::error::Configured public key does not match signing secret."; exit 1; }
+      - name: Remove superseded rolling-release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view main-latest >/dev/null 2>&1; then
+            while IFS= read -r asset; do
+              [ -z "$asset" ] || gh release delete-asset main-latest "$asset" --yes
+            done < <(gh release view main-latest --json assets --jq '.assets[].name')
+          fi
       - name: Publish latest Main update
         uses: softprops/action-gh-release@v2
         with:
