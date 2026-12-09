@@ -56,8 +56,23 @@ impl Default for Settings {
 impl Settings {
     pub fn load_or_create(paths:&AppPaths)->Result<Self>{
         let file=paths.config.join("dragon.toml");
-        if file.exists(){Ok(toml::from_str(&fs::read_to_string(&file)?).context("invalid config/dragon.toml")?)}
-        else {let s=Self::default();fs::write(file,toml::to_string_pretty(&s)?)?;Ok(s)}
+        if file.exists(){
+            let mut settings:Self=toml::from_str(&fs::read_to_string(&file)?).context("invalid config/dragon.toml")?;
+            if settings.update_manifest_url.trim().is_empty() {
+                settings.update_manifest_url=env!("DRAGON_UPDATE_MANIFEST_URL").into();
+            }
+            if settings.update_public_key_hex.trim().is_empty() {
+                settings.update_public_key_hex=env!("DRAGON_UPDATE_PUBLIC_KEY_HEX").into();
+            }
+            if !settings.update_manifest_url.is_empty() && settings.update_channel=="stable" {
+                settings.auto_update_enabled=true;
+            }
+            Ok(settings)
+        } else {
+            let s=Self::default();
+            fs::write(file,toml::to_string_pretty(&s)?)?;
+            Ok(s)
+        }
     }
     #[allow(dead_code)]
     pub fn save(&self,path:&Path)->Result<()>{fs::write(path,toml::to_string_pretty(self)?)?;Ok(())}
@@ -68,7 +83,7 @@ mod tests {
  #[test] fn older_config_missing_new_fields_still_loads(){
   let s:Settings=toml::from_str("display_name = \"Custom\"\n").unwrap();
   assert_eq!(s.display_name,"Custom");assert_eq!(s.cpu_worker_limit,Settings::default().cpu_worker_limit);
-  assert!(s.require_approval_for_destructive_actions);assert!(!s.auto_update_enabled);
+  assert!(s.require_approval_for_destructive_actions);assert!(s.auto_update_enabled);
   assert_eq!(s.generation_temperature,0.7);assert_eq!(s.generation_top_p,0.9);assert_eq!(s.active_personality_id,None);
  }
 
