@@ -3,7 +3,8 @@
 //! This module only parses and previews records. It never starts training,
 //! changes model weights, copies the source file, or writes dataset artifacts.
 use serde::{Deserialize, Serialize};
-use serde_json::Value;\nuse super::personality_data::{import_dexie_export, to_training_examples, PersonalityProfile};
+use serde_json::Value;
+use super::personality_data::{import_dexie_export, to_training_examples, PersonalityProfile};
 use std::{fs, path::{Path, PathBuf}};
 
 pub const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
@@ -57,6 +58,8 @@ pub struct JsonDatasetPreview {
     pub format: String,
     pub records: Vec<JsonTrainingRecord>,
     pub warnings: Vec<String>,
+    /// Character profiles and source conversations found in a Dexie export.
+    pub personality_profiles: Vec<PersonalityProfile>,
 }
 
 #[derive(Debug)]
@@ -149,8 +152,24 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     let mut warnings = Vec::new();
     let force_jsonl = path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl"));
     let parsed_document = if force_jsonl { None } else { serde_json::from_str::<Value>(text).ok() };
+    let mut personality_profiles = Vec::new();
     let (values, format): (Vec<Value>, String) = if let Some(root) = parsed_document {
         check_depth(&root, 0)?;
+        if root.get("formatName").and_then(Value::as_str) == Some("dexie") {
+            let imported = import_dexie_export(&root).map_err(JsonImportError::Invalid)?
+                .ok_or_else(|| JsonImportError::Invalid("Dexie export could not be recognized".into()))?;
+            let examples = to_training_examples(&imported);
+            personality_profiles = imported.profiles;
+            for warning in imported.warnings { warnings.push(warning); }
+            let records = examples.into_iter().map(|example| JsonTrainingRecord {
+                instruction: example.instruction, response: example.response, source_id: example.source_id,
+                source: default_source.to_owned(), license: default_license.to_owned(), kind: JsonDatasetKind::Conversation,
+            }).collect::<Vec<_>>();
+            if records.is_empty() {
+                return Err(JsonImportError::Invalid("Dexie export contains character profiles but no usable user/character exchanges".into()));
+            }
+            return Ok(JsonDatasetPreview { source_path: path.to_path_buf(), format: "Dexie conversation + personality".into(), records, warnings, personality_profiles });
+        }
         (collect_values(&root, mapping)?.into_iter().cloned().collect(), "JSON".into())
     } else {
         let mut values = Vec::new();
@@ -251,6 +270,22 @@ pub fn prepare_json_instruction_dataset(
         let _ = fs::remove_file(p);
     }
 
+    #[test] fn imports_dexie_personality_and_conversations_as_one_dataset() {
+        let p = fixture("dexie-personality", r#"{"formatName":"dexie","formatVersion":1,"data":{"data":[
+          {"tableName":"characters","rows":[{"id":4,"name":"Angela","roleInstruction":"Be precise.","generalWritingInstructions":"Stay in character."}]},
+          {"tableName":"threads","rows":[{"id":9,"name":"Arrival","characterId":4}]},
+          {"tableName":"messages","rows":[
+            {"threadId":9,"characterId":-1,"order":1,"message":"Hello"},
+            {"threadId":9,"characterId":4,"order":2,"message":"Good day."}
+          ]}
+        ]}}"#);
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "user-provided").unwrap();
+        assert_eq!(preview.personality_profiles.len(), 1);
+        assert_eq!(preview.personality_profiles[0].name, "Angela");
+        assert_eq!(preview.records.len(), 1);
+        assert!(preview.records[0].instruction.contains("Be precise."));
+        let _ = fs::remove_file(p);
+    }
     #[test] fn imports_array_and_nested_custom_field_mapping() {
         let p = fixture("json-array", r#"{"payload":{"items":[{"ask":{"q":"Why?"},"reply":{"a":"Because."}}]}}"#);
         let mut m = JsonFieldMapping::defaults(); m.record_array = Some("payload.items".into()); m.instruction = Some("ask.q".into()); m.response = Some("reply.a".into());
