@@ -486,7 +486,7 @@ impl DragonApp {
     fn poll_sft_dataset(&mut self) {
         let preview_result = self.sft_json_preview_job.as_ref().map(|receiver| receiver.try_recv());
         match preview_result {
-            Some(Ok(Ok(preview))) => { self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
+            Some(Ok(Ok(preview))) => { if !preview.personality_profiles.is_empty() { self.sft_contains_private = true; } self.sft_json_preview = Some(preview); self.sft_json_preview_job = None; }
             Some(Ok(Err(error))) => { self.sft_json_preview = None; self.sft_prepare_status = Some(format!("JSON preview failed: {error}")); self.sft_json_preview_job = None; }
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => { self.sft_prepare_status = Some("JSON preview worker exited unexpectedly.".into()); self.sft_json_preview_job = None; }
@@ -620,8 +620,27 @@ impl DragonApp {
         ui.text_edit_singleline(&mut self.sft_output_dir);
         ui.checkbox(&mut self.sft_contains_private, "The input includes private/personal data");
         if self.sft_contains_private {
-            ui.checkbox(&mut self.sft_private_authorized, "I have explicit authorization to use this private data for training");
+            ui.checkbox(&mut self.sft_private_authorized, "I have explicit authorization to use this private data for training and personality learning");
         } else { self.sft_private_authorized = false; }
+        let personality_profiles = self.sft_json_preview.as_ref().map(|preview| preview.personality_profiles.clone()).unwrap_or_default();
+        if !personality_profiles.is_empty() {
+            ui.group(|ui| {
+                ui.heading("Character personality data detected");
+                for profile in &personality_profiles {
+                    ui.label(format!("{} — {} conversation(s), {} dialogue examples", profile.name, profile.imported_thread_count, profile.imported_exchange_count));
+                }
+                ui.label("The character’s core instructions and approved conversation history are stored together as personality data. This does not create a separate conversation section or automatically retrain the model.");
+                if ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked() {
+                    match AppPaths::discover() {
+                        Ok(paths) => match crate::intelligence::personality_data::save_personality_profiles(&paths.data, &personality_profiles) {
+                            Ok(saved) => self.sft_prepare_status = Some(format!("Added {} character personality profile(s) with conversation learning data. Saved locally under {}.", saved.len(), paths.data.join("personality").join("profiles").display())),
+                            Err(error) => self.sft_prepare_status = Some(format!("Personality import failed: {error}")),
+                        },
+                        Err(error) => self.sft_prepare_status = Some(format!("Could not locate Dragon data directory: {error}")),
+                    }
+                }
+            });
+        }
         let can_prepare_sft = self.sft_prepare_job.is_none() && self.sft_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty()
             && !self.sft_dataset_name.trim().is_empty()
