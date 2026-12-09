@@ -137,7 +137,7 @@ impl ModelConfig {
         &self, batch_size: usize, sequence_length: usize, cached_context: usize,
     ) -> Result<ModelMemoryEstimate, ModelConfigError> {
         self.validate()?;
-        if batch_size == 0 || sequence_length == 0 || cached_context > self.context_length {
+        if batch_size == 0 || sequence_length == 0 || sequence_length > self.context_length || cached_context > self.context_length {
             return Err(ModelConfigError::InvalidMemoryDimensions);
         }
         let parameters = self.estimated_parameters()?;
@@ -177,6 +177,24 @@ mod tests {
         let parameters = config.estimated_parameters().unwrap();
         assert!(parameters > 40_000_000);
         assert!(parameters < 50_000_000);
+    }
+
+    #[test]
+    fn memory_estimate_accounts_for_training_and_inference() {
+        let config = ModelConfig { vocab_size: 512, context_length: 128, hidden_size: 64,
+            num_layers: 2, num_attention_heads: 4, intermediate_size: 128 };
+        let estimate = config.estimate_memory(1, 64, 128).unwrap();
+        assert_eq!(estimate.gradient_bytes, estimate.parameter_bytes);
+        assert_eq!(estimate.optimizer_state_bytes, estimate.parameter_bytes * 2);
+        assert!(estimate.training_bytes().unwrap() > estimate.inference_bytes().unwrap());
+        assert!(estimate.kv_cache_bytes > 0);
+    }
+
+    #[test]
+    fn memory_estimate_rejects_invalid_dimensions() {
+        let config = ModelConfig::default();
+        assert_eq!(config.estimate_memory(0, 1, 1), Err(ModelConfigError::InvalidMemoryDimensions));
+        assert_eq!(config.estimate_memory(1, 1_025, 1), Err(ModelConfigError::InvalidMemoryDimensions));
     }
 
     #[test]
