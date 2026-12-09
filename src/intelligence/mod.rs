@@ -53,7 +53,7 @@ pub use training_runner::{
     evaluate_corpus, run_training, run_training_resumable, TrainingMetrics, TrainingRunConfig,
     TrainingRunError, TrainingRunSummary,
 };
-pub use transformer::{apply_rope, causal_self_attention, TransformerBlockGradients, TransformerBlockWeights};
+pub use transformer::{apply_rope, causal_self_attention, AttentionKvCache, TransformerBlockGradients, TransformerBlockWeights};
 pub use tokenizer::{Tokenizer, TokenizerError};
 pub use token_corpus::{write_token_corpus, TokenCorpus, TokenCorpusError};
 pub use streaming_runner::run_training_from_token_corpus;
