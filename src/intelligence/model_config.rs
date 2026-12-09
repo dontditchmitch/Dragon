@@ -34,6 +34,8 @@ pub enum ModelConfigError {
     HiddenSizeNotDivisibleByHeads,
     OddHeadDimension,
     VocabularyTooSmall,
+    SizeOverflow,
+    InvalidMemoryDimensions,
 }
 
 impl fmt::Display for ModelConfigError {
@@ -44,7 +46,9 @@ impl fmt::Display for ModelConfigError {
                 write!(f, "hidden_size must be divisible by num_attention_heads")
             }
             Self::OddHeadDimension => write!(f, "rotary attention requires an even head dimension"),
-            Self::VocabularyTooSmall => write!(f, "vocab_size must include all 256 byte tokens"),\n            Self::SizeOverflow => write!(f, "model memory or parameter estimate overflowed"),\n            Self::InvalidMemoryDimensions => write!(f, "batch and sequence sizes must be non-zero and cached context must fit the model context"),
+            Self::VocabularyTooSmall => write!(f, "vocab_size must include all 256 byte tokens"),
+            Self::SizeOverflow => write!(f, "model memory or parameter estimate overflowed"),
+            Self::InvalidMemoryDimensions => write!(f, "batch and sequence sizes must be non-zero and cached context must fit the model context"),
         }
     }
 }
