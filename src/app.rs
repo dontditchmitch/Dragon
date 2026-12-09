@@ -71,6 +71,7 @@ pub struct DragonApp {
     sft_prepare_job: Option<std::sync::mpsc::Receiver<String>>,
     sft_prepare_status: Option<String>,
     sft_training_approved: bool,
+    personality_preference_input: String,
 }
 
 impl DragonApp {
@@ -112,6 +113,7 @@ impl DragonApp {
             sft_language: "en".into(), sft_output_dir: String::new(),
             sft_contains_private: false, sft_private_authorized: false,
             sft_prepare_job: None, sft_prepare_status: None, sft_training_approved: false,
+            personality_preference_input: String::new(),
         }
     }
 
@@ -362,10 +364,14 @@ impl DragonApp {
             let mut propose = false;
             let mut approve = false;
             let mut discard = false;
+            let mut add_preference = false;
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!busy, egui::Button::new("Review conversation learning")).clicked() { propose = true; }
                 if let Some(summary) = self.assistant.learning_proposal_summary() {
                     ui.label(summary);
+                    if let Some(preview) = self.assistant.learning_proposal_preview() {
+                        ui.collapsing("Review dialogue before saving", |ui| { ui.monospace(preview); });
+                    }
                     if ui.button("Approve and save").clicked() { approve = true; }
                     if ui.button("Discard").clicked() { discard = true; }
                 }
@@ -382,6 +388,37 @@ impl DragonApp {
                 }
             }
             if discard { self.assistant.discard_learning_proposal(); }
+            if add_preference {
+                match self.assistant.add_learned_preference(&self.personality_preference_input) {
+                    Ok(()) => { self.personality_preference_input.clear(); self.assistant.notice = Some("Approved preference saved to the active personality.".into()); },
+                    Err(error) => self.assistant.notice = Some(format!("Could not save preference: {error:#}")),
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.label("Learn a preference (saved to this personality; no model retraining):");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.personality_preference_input)
+                    .desired_width((ui.available_width() - 110.0).max(120.0))
+                    .hint_text("e.g. Prefers concise, direct answers"));
+                if ui.button("Save preference").clicked() { add_preference = true; }
+            });
+            let preferences = self.assistant.personality_profiles().iter()
+                .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
+                .map(|p| p.learned_preferences.clone()).unwrap_or_default();
+            for (index, preference) in preferences.iter().enumerate() {
+                let mut remove = false;
+                ui.horizontal(|ui| {
+                    ui.label(format!("• {preference}"));
+                    if ui.small_button("Remove").clicked() { remove = true; }
+                });
+                if remove {
+                    if let Err(error) = self.assistant.remove_learned_preference(index) {
+                        self.assistant.notice = Some(format!("Could not remove preference: {error:#}"));
+                    }
+                    break;
+                }
+            }
         }
         ui.separator();
 
