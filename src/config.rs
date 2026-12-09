@@ -94,5 +94,5 @@ mod tests {
   let restored:Settings=toml::from_str(&encoded).unwrap();
   assert_eq!(restored.active_personality_id.as_deref(),Some("angela-4"));
  }
- #[test] fn updates_are_disabled_by_default(){let s=Settings::default();assert!(s.update_manifest_url.is_empty());assert!(s.update_public_key_hex.is_empty());}
+ #[test] fn built_in_update_source_is_available_by_default(){let s=Settings::default();assert!(s.update_manifest_url.contains("/releases/download/main-latest/manifest-"));assert!(s.auto_update_enabled);}
 }
