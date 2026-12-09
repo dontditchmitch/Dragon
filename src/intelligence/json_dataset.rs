@@ -359,6 +359,17 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
     let mut warnings = Vec::new();
     let force_jsonl = path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl"));
     let parsed_document = if force_jsonl { None } else { serde_json::from_str::<Value>(text).ok() };
+    // Detect the actual content rather than trusting the filename. This also
+    // lets users import plain-text conversations saved with a .json extension.
+    if parsed_document.is_none() && !force_jsonl {
+        let non_empty_lines = text.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>();
+        let looks_like_jsonl = !non_empty_lines.is_empty()
+            && non_empty_lines.iter().all(|line| serde_json::from_str::<Value>(line).is_ok());
+        let starts_like_json_document = text.trim_start().starts_with('{') || text.trim_start().starts_with('[');
+        if !looks_like_jsonl && !starts_like_json_document {
+            return preview_text_conversation(path, text, default_source, default_license);
+        }
+    }
     let mut personality_profiles = Vec::new();
     let (values, format): (Vec<Value>, String) = if let Some(root) = parsed_document {
         check_depth(&root, 0)?;
