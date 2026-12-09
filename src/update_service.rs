@@ -113,7 +113,7 @@ fn check_updates(settings: &Settings) -> UpdateStatus {
         );
         updater::validate_target(&release)?;
 
-        let current = env!("CARGO_PKG_VERSION");
+        let current = env!("DRAGON_BUILD_VERSION");
         anyhow::ensure!(
             !updater::is_newer_version(&release.minimum_supported_version, current)?,
             "installed version is below this release's minimum supported version"
@@ -128,7 +128,7 @@ fn check_updates(settings: &Settings) -> UpdateStatus {
     match result {
         Ok(Some(release)) => UpdateStatus::Available(release),
         Ok(None) => UpdateStatus::UpToDate {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: env!("DRAGON_BUILD_VERSION").to_owned(),
         },
         Err(error) => UpdateStatus::Failed(format!("{error:#}")),
     }
