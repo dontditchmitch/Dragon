@@ -151,7 +151,9 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
         let mut values = Vec::new();
         for (line_no, line) in text.lines().enumerate() {
             if line.trim().is_empty() { continue; }
-            values.push(serde_json::from_str(line).map_err(|e| JsonImportError::Json(format!("line {}: {e}", line_no + 1)))?);
+            let value: Value = serde_json::from_str(line).map_err(|e| JsonImportError::Json(format!("line {}: {e}", line_no + 1)))?;
+            check_depth(&value, 0)?;
+            values.push(value);
             if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
         }
         (values, "JSONL".into())
