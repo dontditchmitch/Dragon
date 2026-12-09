@@ -191,7 +191,33 @@ pub fn save_personality_profiles(data_dir: impl AsRef<Path>, profiles: &[Persona
         let filename = format!("{}-{}.json", slug(&profile.name), slug(&profile.profile_id));
         let path = root.join(filename);
         let temp = root.join(format!(".{}.{}.tmp", slug(&profile.profile_id), uuid::Uuid::new_v4()));
-        let bytes = serde_json::to_vec_pretty(profile).map_err(|e| e.to_string())?;
+        let mut merged = profile.clone();
+        if path.is_file() {
+            let existing: PersonalityProfile = serde_json::from_slice(
+                &fs::read(&path).map_err(|e| format!("could not read existing personality profile: {e}"))?
+            ).map_err(|e| format!("existing personality profile is invalid: {e}"))?;
+            if existing.profile_id == profile.profile_id {
+                merged.learned_preferences = existing.learned_preferences;
+                for preference in &profile.learned_preferences {
+                    if !merged.learned_preferences.contains(preference) {
+                        merged.learned_preferences.push(preference.clone());
+                    }
+                }
+                merged.conversation_examples = existing.conversation_examples;
+                for example in &profile.conversation_examples {
+                    if !merged.conversation_examples.contains(example) {
+                        merged.conversation_examples.push(example.clone());
+                    }
+                }
+                merged.imported_thread_count = merged.conversation_examples.iter()
+                    .map(|example| example.thread_id.as_str())
+                    .collect::<std::collections::BTreeSet<_>>().len();
+                merged.imported_exchange_count = merged.conversation_examples.len();
+                if merged.core_instructions.is_empty() { merged.core_instructions = existing.core_instructions; }
+                if merged.writing_instructions.is_empty() { merged.writing_instructions = existing.writing_instructions; }
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&merged).map_err(|e| e.to_string())?;
         fs::write(&temp, bytes).map_err(|e| e.to_string())?;
         if let Err(error) = fs::rename(&temp, &path) {
             let _ = fs::remove_file(&temp);
