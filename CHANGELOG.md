@@ -1,4 +1,5 @@
 ## Unreleased
+- Automatically evaluate every prepared text dataset before offering training: verify manifest version, train/validation/test hashes and record counts, report duplicate and trainer-capacity warnings, and require explicit user approval before Start Training is enabled. Evaluation runs in the background; failed integrity checks block training.
 - Add desktop drag-and-drop dataset intake for UTF-8 text/Markdown/CSV files and recursively scanned folders; route JSONL files to the existing supervised instruction fine-tuning workflow, auto-select a local dataset output directory, and keep preparation/training behind provenance review and explicit user actions.
 - Streamline the Training page with a clear pretraining-versus-instruction-tuning quick start and a selector for evaluated Dragon starting models, avoiding manual run-path entry in the common workflow.
 - Remove the earlier character-count pre-trim before inference so tokenizer-aware context packing, rather than approximate character counts, decides which conversation turns fit.
