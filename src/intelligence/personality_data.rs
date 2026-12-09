@@ -152,6 +152,7 @@ pub fn import_dexie_export(root: &Value) -> Result<Option<PersonalityImport>, St
             );
             profile.conversation_examples.push(PersonalityExample {
                 thread_id: thread_id.clone(), thread_name: thread_name.clone(),
+                training_approved: false,
                 turns: context.iter().cloned().chain(std::iter::once(turns[index].clone())).collect(),
             });
             profile.imported_exchange_count += 1;
