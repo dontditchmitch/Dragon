@@ -388,13 +388,6 @@ impl DragonApp {
                 }
             }
             if discard { self.assistant.discard_learning_proposal(); }
-            if add_preference {
-                match self.assistant.add_learned_preference(&self.personality_preference_input) {
-                    Ok(()) => { self.personality_preference_input.clear(); self.assistant.notice = Some("Approved preference saved to the active personality.".into()); },
-                    Err(error) => self.assistant.notice = Some(format!("Could not save preference: {error:#}")),
-                }
-            }
-
             ui.add_space(6.0);
             ui.label("Learn a preference (saved to this personality; no model retraining):");
             ui.horizontal(|ui| {
@@ -403,6 +396,13 @@ impl DragonApp {
                     .hint_text("e.g. Prefers concise, direct answers"));
                 if ui.button("Save preference").clicked() { add_preference = true; }
             });
+            if add_preference {
+                match self.assistant.add_learned_preference(&self.personality_preference_input) {
+                    Ok(()) => { self.personality_preference_input.clear(); self.assistant.notice = Some("Approved preference saved to the active personality.".into()); },
+                    Err(error) => self.assistant.notice = Some(format!("Could not save preference: {error:#}")),
+                }
+            }
+
             let preferences = self.assistant.personality_profiles().iter()
                 .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
                 .map(|p| p.learned_preferences.clone()).unwrap_or_default();
