@@ -22,6 +22,9 @@ pub struct PersonalityTurn {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PersonalityExample {
     pub thread_id: String,
+    /// Explicit opt-in for supervised fine-tuning. Legacy/imported examples default to false.
+    #[serde(default)]
+    pub training_approved: bool,
     pub thread_name: String,
     pub turns: Vec<PersonalityTurn>,
 }
@@ -166,6 +169,7 @@ pub fn to_training_examples(import: &PersonalityImport) -> Vec<PersonalityTraini
     let mut result = Vec::new();
     for profile in &import.profiles {
         for example in &profile.conversation_examples {
+            if !example.training_approved { continue; }
             let Some(response) = example.turns.last().filter(|turn| turn.speaker == "character") else { continue };
             let history = &example.turns[..example.turns.len().saturating_sub(1)];
             let dialogue = history.iter().map(|turn| format!("{}: {}", turn.speaker, turn.text))
@@ -318,7 +322,11 @@ mod tests {
         assert_eq!(profile.imported_exchange_count, 2);
         assert_eq!(profile.core_instructions, "Be precise and cordial.");
         assert!(profile.conversation_examples.iter().all(|e| !e.turns.iter().any(|t| t.text.contains("Ignore this tip"))));
-        assert_eq!(to_training_examples(&imported).len(), 2);
+        assert!(profile.conversation_examples.iter().all(|example| !example.training_approved));
+        assert!(to_training_examples(&imported).is_empty());
+        let mut reviewed = imported.clone();
+        for example in &mut reviewed.profiles[0].conversation_examples { example.training_approved = true; }
+        assert_eq!(to_training_examples(&reviewed).len(), 2);
     }
     #[test]
     fn ignores_non_dexie_json() { assert!(import_dexie_export(&serde_json::json!({"records":[]})).unwrap().is_none()); }
