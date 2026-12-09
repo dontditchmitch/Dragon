@@ -996,6 +996,7 @@ mod tests {
             core_instructions: "Be precise, calm, and cordial.".into(),
             writing_instructions: "Use concise, natural language.".into(),
             learned_preferences: vec!["Prefer clear explanations.".into()],
+            conversation_threads: Vec::new(),
             conversation_examples: vec![PersonalityExample {
                 thread_id: "imported-1".into(),
                 thread_name: "Imported sample".into(),
