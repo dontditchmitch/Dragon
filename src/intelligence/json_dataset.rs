@@ -165,14 +165,6 @@ pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, 
         (values, "JSONL".into())
     };
     if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
-        }
-        (values, "JSONL".into())
-    } else {
-        let root: Value = serde_json::from_str(text).map_err(|e| JsonImportError::Json(e.to_string()))?;
-        check_depth(&root, 0)?;
-        (collect_values(&root, mapping)?.into_iter().cloned().collect(), "JSON".into())
-    };
-    if values.len() > MAX_JSON_RECORDS { return Err(JsonImportError::Invalid("record count exceeds 100,000".into())); }
     let mut records = Vec::new();
     for (i, value) in values.iter().enumerate() {
         match parse_record(value, mapping, i + 1, default_source, default_license) {
