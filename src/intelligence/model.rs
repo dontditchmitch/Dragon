@@ -9,7 +9,7 @@ use super::{
     model_config::{ModelConfig, ModelConfigError},
     tensor::{Tensor2D, TensorError},
     training::{cross_entropy_with_gradients, AdamW, TrainingError},
-    transformer::{rms_norm_scaled, TransformerBlockGradients, TransformerBlockWeights},
+    transformer::{rms_norm_scaled, AttentionKvCache, TransformerBlockGradients, TransformerBlockWeights},
 };
 use std::{cmp::Ordering, fmt};
 
@@ -298,6 +298,61 @@ impl DecoderModel {
             let mut dot = 0.0_f32;
             for feature in 0..hidden_size {
                 dot += hidden.get(last_row, feature).ok_or(TensorError::InvalidShape)?
+                    * self.token_embeddings.as_slice()[embedding_start + feature];
+            }
+            logits.push(dot);
+        }
+        Ok(logits)
+    }
+
+    /// Allocate one empty key/value cache for each decoder layer.
+    pub fn new_kv_cache(&self) -> Vec<AttentionKvCache> {
+        (0..self.blocks.len()).map(|_| AttentionKvCache::default()).collect()
+    }
+
+    /// Process one token at its absolute position and return next-token logits.
+    /// Calls must be sequential: position zero, one, two, and so on.
+    pub fn forward_cached_token(
+        &self,
+        token_id: u32,
+        position: usize,
+        caches: &mut [AttentionKvCache],
+    ) -> Result<Vec<f32>, ModelError> {
+        if position >= self.config.context_length {
+            return Err(ModelError::ContextExceeded {
+                requested: position + 1,
+                maximum: self.config.context_length,
+            });
+        }
+        if caches.len() != self.blocks.len()
+            || caches.iter().any(|cache| cache.len() != position) {
+            return Err(ModelError::Tensor(TensorError::InvalidShape));
+        }
+        let token_index = token_id as usize;
+        if token_index >= self.config.vocab_size {
+            return Err(ModelError::InvalidToken {
+                token: token_id,
+                vocabulary: self.config.vocab_size,
+            });
+        }
+        let hidden_size = self.config.hidden_size;
+        let start = token_index * hidden_size;
+        let mut hidden = Tensor2D::from_vec(
+            1, hidden_size,
+            self.token_embeddings.as_slice()[start..start + hidden_size].to_vec(),
+        )?;
+        for (block, cache) in self.blocks.iter().zip(caches.iter_mut()) {
+            hidden = block.forward_cached(&hidden, position, cache)?;
+        }
+        hidden = rms_norm_scaled(&hidden, &self.final_norm, 1e-5)?;
+        let mut logits = Vec::new();
+        logits.try_reserve_exact(self.config.vocab_size)
+            .map_err(|_| ModelError::AllocationSizeOverflow)?;
+        for token in 0..self.config.vocab_size {
+            let embedding_start = token * hidden_size;
+            let mut dot = 0.0_f32;
+            for feature in 0..hidden_size {
+                dot += hidden.get(0, feature).ok_or(TensorError::InvalidShape)?
                     * self.token_embeddings.as_slice()[embedding_start + feature];
             }
             logits.push(dot);
