@@ -416,6 +416,26 @@ mod tests {
     }
 
     #[test]
+    fn accepts_optional_provenance_fields_when_blank() {
+        let root = temp_dir(); fs::create_dir_all(&root).unwrap();
+        let mut req = request(&root);
+        req.source_description.clear();
+        req.license.clear();
+        req.language.clear();
+        req.collected_on.clear();
+        let result = prepare_dataset(&req);
+        assert!(result.is_ok(), "optional provenance should not block preparation: {result:?}");
+        let manifest: DatasetManifest = serde_json::from_slice(
+            &fs::read(req.output_dir.join("dataset-manifest.json")).unwrap()
+        ).unwrap();
+        assert!(manifest.source_description.is_empty());
+        assert!(manifest.license.is_empty());
+        assert!(manifest.language.is_empty());
+        assert!(manifest.collected_on.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_private_data_without_explicit_authorization() {
         let root = temp_dir(); fs::create_dir_all(&root).unwrap();
         let mut req = request(&root); req.contains_private_data = true;
