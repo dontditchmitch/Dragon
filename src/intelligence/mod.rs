@@ -27,7 +27,7 @@ pub mod token_corpus;
 
 pub use dataset_prepare::{prepare_approved_conversations, DatasetPreparationConfig, PreparationError, PreparedDataset};
 pub use dataset::{count_splits, read_approved_conversations, split_for_source, ConversationExample, ConversationTurn, DatasetError, DatasetManifest, DatasetSource, DatasetSplit};
-pub use local_dataset::{collect_supported_text_files, prepare_dataset, DatasetPrepareRequest, DatasetPrepareSummary};
+pub use local_dataset::{collect_supported_text_files, evaluate_prepared_dataset, prepare_dataset, DatasetEvaluation, DatasetPrepareRequest, DatasetPrepareSummary};
 pub use checkpoint::{
     load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata,
     RestoredTrainingState, TrainingProgress,
