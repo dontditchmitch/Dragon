@@ -361,8 +361,17 @@ pub fn prepare_instruction_dataset(
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| {
         let _ = fs::remove_dir_all(&stage); e.to_string()
     })?;
-    fs::write(stage.join("instruction-manifest.json"), &manifest_bytes)
-        .map_err(|e| { let _ = fs::remove_dir_all(&stage); format!("write staged manifest: {e}") })?;
+    let manifest_path = stage.join("instruction-manifest.json");
+    let manifest_write = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&manifest_path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&manifest_bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())
+    })();
+    if let Err(error) = manifest_write {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("write staged manifest: {error}"));
+    }
     commit_instruction_stage(&stage, &request.output_dir)?;
     Ok(InstructionDatasetSummary {
         manifest_path: request.output_dir.join("instruction-manifest.json"),
@@ -454,23 +463,6 @@ fn commit_instruction_stage(stage: &Path, output: &Path) -> Result<(), String> {
 fn source_bucket(source_id: &str) -> u8 {
     let digest = Sha256::digest(source_id.as_bytes());
     digest[0] % 100
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp-{}-{nonce}", std::process::id()));
-    let temp = path.with_file_name(name);
-    let result = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
-            .map_err(|e| e.to_string())?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&temp, path).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&temp); }
-    result
 }
 
 #[cfg(test)]
@@ -619,5 +611,38 @@ mod tests {
         };
         assert!(prepare_instruction_dataset(&request).unwrap_err().contains("at least 3 distinct"));
         fs::remove_dir_all(root).unwrap();
+    } 
+    #[test]
+    fn failed_split_generation_preserves_previous_dataset_files() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("same-bucket.jsonl");
+        let sources = (0..1000).map(|index| format!("source-{index}"))
+            .filter(|source| source_bucket(source) < 80).take(12).collect::<Vec<_>>();
+        let lines = sources.iter().enumerate().map(|(index, source)| {
+            serde_json::to_string(&InstructionExample {
+                instruction: format!("Question {index}"), response: format!("Answer {index}"),
+                source_id: source.clone(), source: "fixture".into(), license: "CC0".into(),
+                contains_private_data: false,
+            }).unwrap()
+        }).collect::<Vec<_>>();
+        fs::write(&input, lines.join("\\n")).unwrap();
+        let output = root.join("prepared");
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("train.jsonl"), "previous-train").unwrap();
+        fs::write(output.join("validation.jsonl"), "previous-validation").unwrap();
+        fs::write(output.join("test.jsonl"), "previous-test").unwrap();
+        fs::write(output.join("instruction-manifest.json"), "previous-manifest").unwrap();
+        let result = prepare_instruction_dataset(&InstructionDatasetRequest {
+            input_jsonl: input, output_dir: output.clone(), dataset_name: "failure".into(),
+            language: "en".into(), private_data_authorized: false,
+        });
+        assert!(result.unwrap_err().contains("empty validation.jsonl"));
+        assert_eq!(fs::read_to_string(output.join("train.jsonl")).unwrap(), "previous-train");
+        assert_eq!(fs::read_to_string(output.join("validation.jsonl")).unwrap(), "previous-validation");
+        assert_eq!(fs::read_to_string(output.join("test.jsonl")).unwrap(), "previous-test");
+        assert_eq!(fs::read_to_string(output.join("instruction-manifest.json")).unwrap(), "previous-manifest");
+        fs::remove_dir_all(root).unwrap();
     }
+
 }
