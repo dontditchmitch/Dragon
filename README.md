@@ -87,3 +87,9 @@ The Training page currently accepts local text/Markdown and structured CSV/TSV c
 ## Assistant foundation
 
 Dragon includes a local conversation interface, persistent conversation history, and a bounded model-agnostic inference worker. No trained model weights or external inference runtime are bundled; the interface reports that clearly. The intended backend is Dragon's own language model trained from scratch.
+
+## Documentation map and 0.4.1 file-system work
+
+The documentation index is [docs/README.md](docs/README.md). It groups the user guides, developer workflows, architecture contracts, security boundaries, and release/testing instructions. The planned source/runtime layout and compatibility migration are specified in [the 0.4.1 file-structure plan](docs/FILE-STRUCTURE-PLAN.md).
+
+As part of 0.4.1, Dragon's source tree will be reorganized by responsibility (application UI, core services, networking, intelligence/data/model/training, and updates), and the runtime data layout will be made explicit and schema-versioned. This is a migration, not a clean-install-only rename: existing user data must be detected, copied or migrated safely, verified, and retained for rollback before Dragon switches to a new location. No user data, model artifacts, credentials, or local databases are to be moved into Git.

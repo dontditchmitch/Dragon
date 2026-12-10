@@ -1,4 +1,7 @@
 ## Unreleased — Dragon 0.4.1
+- Add a documentation index and a versioned 0.4.1 file-system restructuring plan covering source ownership, runtime data boundaries, schema-versioned migration, compatibility, backup, verification, and rollback.
+- Expand 0.4.1 release scope to include the actual source-tree and runtime-data layout migration; document the migration as incomplete until code, tests, and upgrade-path verification land.
+- Reconcile README, implementation status, and release documentation so planned architecture changes are not described as already implemented.
 - Add structured CSV and TSV corpus intake to the local dataset preparation path. Delimited rows are parsed incrementally (one row at a time), support quoted fields, escaped quotes, embedded delimiters, multiline quoted values, and CRLF line endings; column headers are retained as field labels in prepared records.
 - Add regression coverage for CSV quoting/multiline fields, TSV delimiters, and unterminated quoted fields. This is an incremental parser improvement; end-to-end large-file streaming and bounded-memory split writing remain outstanding and are not claimed as complete.
 - Update the dataset drag-and-drop guidance to list TSV alongside the supported text and CSV inputs.
