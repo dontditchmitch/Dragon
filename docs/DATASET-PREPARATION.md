@@ -29,3 +29,15 @@ The native pretraining worker has been expanded from a 512-token vocabulary / 64
 - The generic importer does not automatically infer a license, validate factual accuracy, or classify arbitrary structured records into instruction examples.
 
 Prepared datasets and model artifacts remain local and must stay outside Git. The existing native trainer consumes the prepared train/validation/test splits, evaluates a candidate, and requires explicit promotion. No third-party model checkpoint is imported.
+
+## Conversation dataset readiness
+
+The approved-conversation preparation flow also exposes a read-only readiness assessment through `assess_prepared_conversations(output_dir)`. It first verifies the format-v2 manifest and every recorded artifact's SHA-256 and byte size, then checks that the tokenizer parses and validates, that the three token corpora are structurally valid, and that the preserved approved examples and source-provenance totals agree with the split counts.
+
+The readiness policy currently requires at least 10 training conversations, 2 validation conversations, and 2 test conversations, plus enough tokens in every split for one complete default 128-token next-token batch (129 tokens). It reports one of three states:
+
+- **Ready** — all structural and current trainer-compatibility checks pass without warnings.
+- **Warnings** — the dataset passes blocking checks, but is small or has limited held-out evaluation data.
+- **Blocked** — required artifacts, integrity, provenance counts, split sizes, tokenizer validation, or minimum batch requirements fail. The report includes actionable blockers.
+
+This is a structural and compatibility check, not a judge of factual correctness, conversational quality, safety, representativeness, or legal permission. A warning state is trainable; a blocked state is not. The assessment does not start training, alter model weights, or promote a candidate.
