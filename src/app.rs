@@ -434,7 +434,7 @@ impl DragonApp {
                 ui.add_space(6.0);
                 ui.label("Your conversations and imported knowledge stay on this device.");
                 ui.add_space(8.0);
-                if ui.button("Knowledge & Learning").clicked() { self.page = Page::Training; }
+                if ui.button("Knowledge & Learning").clicked() { self.page = Page::Workshop; }
                 if ui.button("Model settings").clicked() { self.page = Page::Models; }
             });
             ui.separator();
