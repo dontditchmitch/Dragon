@@ -33,6 +33,13 @@ pub struct DatasetSource {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DatasetArtifact {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DatasetManifest {
     pub format_version: u32,
     pub created_utc: String,
@@ -41,6 +48,8 @@ pub struct DatasetManifest {
     pub validation_records: u64,
     pub test_records: u64,
     pub sources: Vec<DatasetSource>,
+    #[serde(default)]
+    pub artifacts: Vec<DatasetArtifact>,
 }
 
 #[derive(Debug)]
