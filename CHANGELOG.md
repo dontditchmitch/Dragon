@@ -1,4 +1,7 @@
 ## Unreleased
+- Prevent character-data loading crashes on low-memory systems by avoiding per-frame cloning of full imported conversation threads and full personality profiles in the Assistant UI.
+
+## Unreleased
 - Fix all `PersonalityProfile` initializers for the expanded imported-thread and lorebook fields so Windows and Linux builds compile.
 - Import linked Perchance/Dexie lorebook entries alongside character profiles and complete conversations. Dragon retains compact lore text and triggers, drops source embedding caches, links entries through each thread's loreBookId, and supplies lore to the selected personality as untrusted reference notes rather than executable instructions.
 - Preserve complete imported character conversations separately from bounded SFT examples. The Assistant can open and continue a selected imported thread; the local SQLite copy is created once and reused on subsequent opens. Legacy personality profile files remain readable.
