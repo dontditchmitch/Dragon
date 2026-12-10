@@ -286,6 +286,11 @@ pub fn assess_prepared_conversations(
                 } else if corpus.batch_at(0, 1, DEFAULT_SEQUENCE_LENGTH).is_err() {
                     blockers.push(format!("{name} cannot supply a complete default 128-token batch."));
                 }
+                if vocabulary_size > 0 {
+                    if let Err(error) = corpus.validate_vocabulary(vocabulary_size) {
+                        blockers.push(format!("{name} contains token IDs incompatible with the tokenizer: {error}"));
+                    }
+                }
             }
             Err(error) => blockers.push(format!("{name} is not a valid token corpus: {error}")),
         }
