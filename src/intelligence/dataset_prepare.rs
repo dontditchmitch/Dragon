@@ -4,6 +4,7 @@
 //! tokenizer sees training text only; validation and test text never influence
 //! its learned merge table. Prepared artifacts are local files, not Git assets.
 use super::{
+    artifact_io::sha256_bytes,
     dataset::{split_for_source, ConversationExample, DatasetArtifact, DatasetManifest, DatasetSource, DatasetSplit},
     token_corpus::{write_token_corpus, TokenCorpusError},
     Tokenizer, TokenizerError,
@@ -64,10 +65,6 @@ fn render_example(example: &ConversationExample) -> String {
         text.push_str(&turn.content); text.push_str("\n");
     }
     text
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
 }
 
 /// Prepare a reproducible train/validation/test corpus from explicitly approved

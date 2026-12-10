@@ -4,7 +4,7 @@
 //! tokenized. Each example is shifted for causal next-token prediction and
 //! carries a loss mask that excludes the instruction/prompt tokens. This
 //! module deliberately does not start training or activate model weights.
-use super::{instruction_dataset::{InstructionDatasetManifest, InstructionExample}, tokenizer::{Tokenizer, TokenizerError}};
+use super::{artifact_io::sha256_bytes, instruction_dataset::{InstructionDatasetManifest, InstructionExample}, tokenizer::{Tokenizer, TokenizerError}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -95,7 +95,7 @@ pub fn load_supervised_split(
         )));
     }
     let bytes = fs::read(path.as_ref()).map_err(|e| InstructionCorpusError::Io(e.to_string()))?;
-    let actual_hash = hex::encode(Sha256::digest(&bytes));
+    let actual_hash = sha256_bytes(&bytes);
     if !constant_time_hex_eq(&actual_hash, expected_sha256) {
         return Err(InstructionCorpusError::IntegrityMismatch);
     }

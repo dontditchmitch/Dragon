@@ -3,6 +3,7 @@
 //! This pipeline is deliberately separate from raw-text pretraining. It accepts
 //! curated supervised examples only, isolates source IDs across splits, and
 //! writes local JSONL artifacts plus a content-addressed manifest.
+use super::artifact_io::sha256_bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, io::Write, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
@@ -265,7 +266,7 @@ pub fn prepare_instruction_dataset(
             return Err(format!("record {} contains private data but explicit authorization was not provided", index + 1));
         }
         let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
-        let pair_hash = hex::encode(Sha256::digest(pair.as_bytes()));
+        let pair_hash = sha256_bytes(pair.as_bytes());
         if !unique_pairs.insert(pair_hash) { continue; }
         sources.insert(example.source_id.clone());
         examples.push(example);
@@ -300,10 +301,10 @@ pub fn prepare_instruction_dataset(
         dataset_name: request.dataset_name.trim().to_owned(),
         language: request.language.trim().to_owned(),
         created_unix_seconds: now,
-        input_sha256: hex::encode(Sha256::digest(&input)),
-        train_sha256: hex::encode(Sha256::digest(&train_bytes)),
-        validation_sha256: hex::encode(Sha256::digest(&validation_bytes)),
-        test_sha256: hex::encode(Sha256::digest(&test_bytes)),
+        input_sha256: sha256_bytes(&input),
+        train_sha256: sha256_bytes(&train_bytes),
+        validation_sha256: sha256_bytes(&validation_bytes),
+        test_sha256: sha256_bytes(&test_bytes),
         records_total: examples.len(),
         records_train: train.len(),
         records_validation: validation.len(),

@@ -4,8 +4,7 @@
 //! token count) followed by little-endian u32 token IDs. Corpus data stays
 //! outside Git. Reads allocate only the requested training batch.
 
-use super::training::{TokenBatch, TrainingError};
-use sha2::{Digest, Sha256};
+use super::{artifact_io::sha256_reader, training::{TokenBatch, TrainingError}};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
@@ -172,14 +171,7 @@ impl TokenCorpus {
     /// Stream the complete file through SHA-256 without loading it into memory.
     pub fn sha256(&self) -> Result<String, TokenCorpusError> {
         let mut file = File::open(&self.path)?;
-        let mut digest = Sha256::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer)?;
-            if read == 0 { break; }
-            digest.update(&buffer[..read]);
-        }
-        Ok(hex::encode(digest.finalize()))
+        sha256_reader(&mut file).map_err(TokenCorpusError::Io)
     }
 }
 
