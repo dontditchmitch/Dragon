@@ -103,7 +103,10 @@ mod tests {
         if snapshot.available_memory_mb > 0 {
             assert!(snapshot.total_memory_mb >= snapshot.available_memory_mb);
             assert!(snapshot.training_budget_mb <= snapshot.available_memory_mb);
-            assert_eq!(snapshot.training_budget_mb, snapshot.available_memory_mb * 70 / 100);
+            let expected_budget_mb = snapshot.available_memory_mb.saturating_mul(70) / 100;
+            // Snapshot fields are rounded down to whole MiB independently;
+            // allow at most one MiB of display-rounding difference.
+            assert!(snapshot.training_budget_mb.abs_diff(expected_budget_mb) <= 1);
         }
     }
 }
