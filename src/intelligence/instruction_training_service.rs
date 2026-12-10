@@ -83,12 +83,20 @@ fn write(p:&Path,b:&[u8])->Result<(),String>{
   f.sync_all().map_err(|e|e.to_string())?;
   drop(f);
   let had_old=p.exists();
-  if had_old{fs::rename(p,&backup).map_err(|e|format!("could not preserve previous artifact: {e}"))?;}
+  if had_old{
+   if backup.exists(){
+    // Preserve the already-recoverable backup; it may be the only valid copy
+    // when the primary was truncated by an interrupted earlier write.
+    fs::remove_file(p).map_err(|e|format!("could not clear damaged/current artifact: {e}"))?;
+   }else{
+    fs::rename(p,&backup).map_err(|e|format!("could not preserve previous artifact: {e}"))?;
+   }
+  }
   if let Err(e)=fs::rename(&t,p){
-   if had_old{if let Err(restore)=fs::rename(&backup,p){return Err(format!("could not replace artifact ({e}) or restore previous artifact ({}): {restore}",p.display()));}}
+   if backup.exists(){if let Err(restore)=fs::rename(&backup,p){return Err(format!("could not install artifact ({e}) or restore previous artifact ({}): {restore}",p.display()));}}
    return Err(format!("could not install artifact: {e}"));
   }
-  if had_old{let _=fs::remove_file(&backup);}
+  if backup.exists(){let _=fs::remove_file(&backup);}
   Ok(())
  })();
  if result.is_err(){let _=fs::remove_file(&t);}
