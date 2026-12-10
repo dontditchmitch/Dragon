@@ -56,7 +56,17 @@ fn train(dir:&Path,control:&Arc<TrainingControl>,events:&Sender<InstructionTrain
  let _=events.send(InstructionTrainingEvent::Preparing("Evaluating response-only validation and held-out test splits…".into()));let vl=evaluate_instruction_corpus(&model,&va)?;let tl=evaluate_instruction_corpus(&model,&te)?;if !vl.is_finite()||!tl.is_finite(){return Err("SFT evaluation produced non-finite loss".into())}
  let mut done=manifest(dir)?;done.validation_loss=Some(vl);done.test_loss=Some(tl);done.status="evaluated".into();write_manifest(dir,&done)?;let _=events.send(InstructionTrainingEvent::CandidateReady{run_dir:dir.to_path_buf(),steps:progress.optimizer_step,validation_loss:vl,test_loss:tl});Ok(())
 }
-fn manifest(p:&Path)->Result<Manifest,String>{serde_json::from_slice(&read(&p.join("run.json"),65536)?).map_err(|e|e.to_string())}
+fn manifest(p:&Path)->Result<Manifest,String>{
+ let primary=p.join("run.json");
+ match read(&primary,65536).and_then(|bytes|serde_json::from_slice(&bytes).map_err(|e|format!("invalid SFT run manifest: {e}"))){
+  Ok(m)=>Ok(m),
+  Err(primary_error)=>{
+   let backup=p.join("run.json.bak");
+   read(&backup,65536).and_then(|bytes|serde_json::from_slice(&bytes).map_err(|e|format!("invalid SFT backup manifest: {e}")))
+    .map_err(|backup_error|format!("SFT run manifest failed ({primary_error}); backup failed ({backup_error})"))
+  }
+ }
+}
 fn write_manifest(p:&Path,m:&Manifest)->Result<(),String>{write(&p.join("run.json"),&serde_json::to_vec_pretty(m).map_err(|e|e.to_string())?)}
 fn set_status(p:&Path,s:&str)->Result<(),String>{let mut m=manifest(p)?;m.status=s.into();write_manifest(p,&m)}
 fn read(p:&Path,max:u64)->Result<Vec<u8>,String>{let m=fs::metadata(p).map_err(|e|format!("{}: {e}",p.display()))?;if !m.is_file()||m.len()==0||m.len()>max{return Err(format!("{} must be a non-empty file <= {max} bytes",p.display()))}fs::read(p).map_err(|e|e.to_string())}
@@ -64,7 +74,9 @@ fn write(p:&Path,b:&[u8])->Result<(),String>{
  use std::io::Write;
  let nonce=uuid::Uuid::new_v4();
  let t=p.with_extension(format!("tmp-{nonce}"));
- let backup=p.with_extension(format!("backup-{nonce}"));
+ // A stable backup name lets startup recovery find the prior manifest if the
+ // process exits after moving the old file but before installing the new one.
+ let backup=p.with_extension("bak");
  let result=(||->Result<(),String>{
   let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&t).map_err(|e|e.to_string())?;
   f.write_all(b).map_err(|e|e.to_string())?;
@@ -135,6 +147,14 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   let root=std::env::temp_dir().join(format!("dragon-sft-write-{}",uuid::Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
   let target=root.join("run.json");fs::write(&target,b"prepared").unwrap();
   write(&target,b"running").unwrap();assert_eq!(fs::read(&target).unwrap(),b"running");
+  let _=fs::remove_dir_all(root);
+ }
+ #[test]fn sft_manifest_recovers_from_interrupted_replacement(){
+  let root=std::env::temp_dir().join(format!("dragon-sft-manifest-recovery-{}",uuid::Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
+  let backup=Manifest{version:VERSION,status:"interrupted".into(),max_steps:10,seed:7,source:PathBuf::from("source"),source_sha256:"a".into(),instruction_sha256:"b".into(),train_sha256:"c".into(),validation_sha256:"d".into(),test_sha256:"e".into(),created:1,validation_loss:None,test_loss:None};
+  fs::write(root.join("run.json.bak"),serde_json::to_vec(&backup).unwrap()).unwrap();
+  fs::write(root.join("run.json"),b"{truncated").unwrap();
+  assert_eq!(manifest(&root).unwrap().status,"interrupted");
   let _=fs::remove_dir_all(root);
  }
  #[test]fn full_sft_run_evaluates_candidate_and_promotes_with_rollback_contract(){
