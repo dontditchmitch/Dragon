@@ -186,7 +186,12 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   let optimizer=AdamW::new(TrainingConfig{learning_rate:3e-4,warmup_steps:1,total_steps:1,..TrainingConfig::default()},model.parameter_count() as usize).unwrap();
   let progress=TrainingProgress{optimizer_step:0,tokens_processed:0,next_batch_index:0,seed:11,run_config_json:String::new()};
   let metadata=CheckpointMetadata{tokenizer_sha256:tokenizer_fingerprint(&tokenizer).unwrap(),dataset_manifest_sha256:hex::encode(Sha256::digest(source_manifest)),code_revision:"test".into(),created_unix_seconds:1};
-  save_checkpoint(source.join("model.ckpt"),&model,&optimizer,progress,metadata).unwrap();
+  let source_checkpoint=source.join("model.ckpt");
+  save_checkpoint(&source_checkpoint,&model,&optimizer,progress.clone(),metadata.clone()).unwrap();
+  save_checkpoint(&source_checkpoint,&model,&optimizer,progress,metadata).unwrap();
+  let source_backup=source.join("model.ckpt.bak");
+  let actual_source_hash=hex::encode(Sha256::digest(fs::read(&source_backup).unwrap()));
+  fs::write(&source_checkpoint,b"corrupt primary; valid source is the backup").unwrap();
   let config=InstructionTrainingJobConfig{dataset_dir:dataset,source_run_dir:source.clone(),runs_dir:runs.clone(),max_steps:1,seed:73,resume_run:None};
   // Stop before the first optimizer update to exercise a clean restart point.
   let stopped_control=Arc::new(TrainingControl::stopped());let(tx,rx)=mpsc::channel();execute(config,stopped_control,tx).unwrap();
@@ -195,7 +200,15 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   let resume=InstructionTrainingJobConfig{dataset_dir:PathBuf::new(),source_run_dir:source.clone(),runs_dir:runs.clone(),max_steps:1,seed:73,resume_run:Some(stopped_run)};
   let control=Arc::new(TrainingControl::running());let(tx,rx)=mpsc::channel();execute(resume,control,tx).unwrap();
   let candidate=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::CandidateReady{run_dir,steps,validation_loss,test_loss}=>{assert_eq!(steps,1);assert!(validation_loss.is_finite()&&test_loss.is_finite());Some(run_dir)},_=>None}).expect("resumed SFT candidate must be evaluated");
-  assert_eq!(manifest(&candidate).unwrap().status,"evaluated");
+  let candidate_manifest=manifest(&candidate).unwrap();
+  assert_eq!(candidate_manifest.status,"evaluated");
+  assert_eq!(candidate_manifest.source_sha256,actual_source_hash,
+   "SFT provenance must fingerprint the backup actually loaded, not the corrupt primary");
+  let source_backup_bytes=fs::read(&source_backup).unwrap();
+  fs::write(&source_backup,b"tampered source backup").unwrap();
+  assert!(promote_instruction_candidate(&candidate,&active).is_err(),
+   "promotion must reject a changed recovered source checkpoint");
+  fs::write(&source_backup,&source_backup_bytes).unwrap();
   let backup=promote_instruction_candidate(&candidate,&active).unwrap();assert!(backup.is_none());assert!(NativeLanguageModel::load(&active).is_ok());
   let _=fs::remove_dir_all(root);
  }
