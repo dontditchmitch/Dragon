@@ -1,18 +1,18 @@
 //! Background response-only SFT jobs. Source pretraining artifacts are immutable.
-use super::{evaluate_instruction_corpus,load_checkpoint,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress};
+use super::{training_control::{TrainingControl,TrainingControlState},evaluate_instruction_corpus,load_checkpoint,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{fs,path::{Path,PathBuf},sync::{atomic::{AtomicU8,Ordering},mpsc::{self,Receiver,Sender},Arc},thread,time::{Duration,SystemTime,UNIX_EPOCH}};
-const RUN:u8=0;const PAUSE:u8=1;const STOP:u8=2;const VERSION:u32=1;const LIMIT:u64=4*1024*1024;const SEQ:usize=128;
+use std::{fs,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender},Arc},thread,time::{Duration,SystemTime,UNIX_EPOCH}};
+const VERSION:u32=1;const LIMIT:u64=4*1024*1024;const SEQ:usize=128;
 #[derive(Clone,Debug)]pub struct InstructionTrainingJobConfig{pub dataset_dir:PathBuf,pub source_run_dir:PathBuf,pub runs_dir:PathBuf,pub max_steps:u64,pub seed:u64,pub resume_run:Option<PathBuf>}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]struct Manifest{version:u32,status:String,max_steps:u64,seed:u64,source:PathBuf,source_sha256:String,instruction_sha256:String,train_sha256:String,validation_sha256:String,test_sha256:String,created:u64,validation_loss:Option<f32>,test_loss:Option<f32>}
 #[derive(Debug)]pub enum InstructionTrainingEvent{Preparing(String),Progress(InstructionTrainingMetrics),Paused,Resumed,CandidateReady{run_dir:PathBuf,steps:u64,validation_loss:f32,test_loss:f32},Stopped{run_dir:PathBuf,steps:u64},Failed(String)}
-pub struct InstructionTrainingJob{rx:Receiver<InstructionTrainingEvent>,control:Arc<AtomicU8>}
+pub struct InstructionTrainingJob{rx:Receiver<InstructionTrainingEvent>,control:Arc<TrainingControl>}
 impl InstructionTrainingJob{
- pub fn start(cfg:InstructionTrainingJobConfig)->Self{let(tx,rx)=mpsc::channel();let control=Arc::new(AtomicU8::new(RUN));let c=control.clone();let out=tx.clone();let spawn=thread::Builder::new().name("dragon-sft".into()).spawn(move||if let Err(e)=execute(cfg,c,out.clone()){let _=out.send(InstructionTrainingEvent::Failed(e));});if let Err(e)=spawn{let _=tx.send(InstructionTrainingEvent::Failed(format!("could not start SFT worker: {e}")));}Self{rx,control}}
- pub fn pause(&self){self.control.store(PAUSE,Ordering::Release)}pub fn resume(&self){self.control.store(RUN,Ordering::Release)}pub fn stop(&self){self.control.store(STOP,Ordering::Release)}pub fn try_recv(&self)->Result<InstructionTrainingEvent,mpsc::TryRecvError>{self.rx.try_recv()}
+ pub fn start(cfg:InstructionTrainingJobConfig)->Self{let(tx,rx)=mpsc::channel();let control=Arc::new(TrainingControl::running());let c=control.clone();let out=tx.clone();let spawn=thread::Builder::new().name("dragon-sft".into()).spawn(move||if let Err(e)=execute(cfg,c,out.clone()){let _=out.send(InstructionTrainingEvent::Failed(e));});if let Err(e)=spawn{let _=tx.send(InstructionTrainingEvent::Failed(format!("could not start SFT worker: {e}")));}Self{rx,control}}
+ pub fn pause(&self){self.control.pause()}pub fn resume(&self){self.control.resume()}pub fn stop(&self){self.control.stop()}pub fn try_recv(&self)->Result<InstructionTrainingEvent,mpsc::TryRecvError>{self.rx.try_recv()}
 }
-fn execute(cfg:InstructionTrainingJobConfig,control:Arc<AtomicU8>,events:Sender<InstructionTrainingEvent>)->Result<(),String>{
+fn execute(cfg:InstructionTrainingJobConfig,control:Arc<TrainingControl>,events:Sender<InstructionTrainingEvent>)->Result<(),String>{
  if cfg.resume_run.is_none()&&!(1..=100_000).contains(&cfg.max_steps){return Err("SFT steps must be between 1 and 100,000".into())}
  let _=events.send(InstructionTrainingEvent::Preparing("Verifying source model and preparing isolated SFT run…".into()));
  let dir=match cfg.resume_run{Some(p)=>p,None=>prepare(&cfg)?};set_status(&dir,"running")?;
@@ -36,7 +36,7 @@ fn prepare(cfg:&InstructionTrainingJobConfig)->Result<PathBuf,String>{
  let meta=CheckpointMetadata{tokenizer_sha256:th,dataset_manifest_sha256:ih,code_revision:env!("CARGO_PKG_VERSION").into(),created_unix_seconds:now};save_checkpoint(dir.join("model.ckpt"),&state.model,&opt,progress,meta)?;Ok(dir)
 }
 fn opt_config(n:u64)->TrainingConfig{TrainingConfig{learning_rate:1e-4,warmup_steps:n.min(25),total_steps:n,..TrainingConfig::default()}}
-fn train(dir:&Path,control:&Arc<AtomicU8>,events:&Sender<InstructionTrainingEvent>)->Result<(),String>{
+fn train(dir:&Path,control:&Arc<TrainingControl>,events:&Sender<InstructionTrainingEvent>)->Result<(),String>{
  let m=manifest(dir)?;if m.version!=VERSION||!(1..=100_000).contains(&m.max_steps){return Err("invalid SFT run manifest".into())}
  let tok:Tokenizer=serde_json::from_slice(&read(&dir.join("tokenizer.json"),LIMIT)?).map_err(|e|e.to_string())?;tok.validate().map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;
  let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("instruction manifest hash mismatch".into())}let im:InstructionDatasetManifest=serde_json::from_slice(&ib).map_err(|e|e.to_string())?;
@@ -50,7 +50,7 @@ fn train(dir:&Path,control:&Arc<AtomicU8>,events:&Sender<InstructionTrainingEven
  super::check_training_memory(required_bytes,available_bytes)?;
  let(mut model,mut optimizer,mut progress)=(ckpt.model,ckpt.optimizer,ckpt.progress);let meta=CheckpointMetadata{tokenizer_sha256:th,dataset_manifest_sha256:m.instruction_sha256.clone(),code_revision:env!("CARGO_PKG_VERSION").into(),created_unix_seconds:m.created};let remain=m.max_steps.saturating_sub(progress.optimizer_step);
  if remain>0{let cfg=InstructionRunConfig{max_steps:remain,checkpoint_interval:10,validation_interval:10};let ctl=control.clone();let ev=events.clone();let path=dir.join("model.ckpt");
- let summary=run_instruction_training(&mut model,&mut optimizer,&tr,Some(&va),&mut progress,&cfg,move||{let mut announced=false;loop{match ctl.load(Ordering::Acquire){STOP=>return true,PAUSE=>{if !announced{let _=ev.send(InstructionTrainingEvent::Paused);announced=true}thread::sleep(Duration::from_millis(100))},_=>{if announced{let _=ev.send(InstructionTrainingEvent::Resumed);}return false}}}},
+ let summary=run_instruction_training(&mut model,&mut optimizer,&tr,Some(&va),&mut progress,&cfg,move||{let mut announced=false;loop{match ctl.state(){TrainingControlState::Stop=>return true,TrainingControlState::Paused=>{if !announced{let _=ev.send(InstructionTrainingEvent::Paused);announced=true}thread::sleep(Duration::from_millis(100))},_=>{if announced{let _=ev.send(InstructionTrainingEvent::Resumed);}return false}}}},
  |model,opt,p|save_checkpoint(&path,model,opt,p.clone(),meta.clone()),|metrics|{let _=events.send(InstructionTrainingEvent::Progress(metrics.clone()));})?;
  if summary.stopped_early{set_status(dir,"interrupted")?;let _=events.send(InstructionTrainingEvent::Stopped{run_dir:dir.to_path_buf(),steps:progress.optimizer_step});return Ok(())}}
  let _=events.send(InstructionTrainingEvent::Preparing("Evaluating response-only validation and held-out test splits…".into()));let vl=evaluate_instruction_corpus(&model,&va)?;let tl=evaluate_instruction_corpus(&model,&te)?;if !vl.is_finite()||!tl.is_finite(){return Err("SFT evaluation produced non-finite loss".into())}
@@ -127,11 +127,11 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   save_checkpoint(source.join("model.ckpt"),&model,&optimizer,progress,metadata).unwrap();
   let config=InstructionTrainingJobConfig{dataset_dir:dataset,source_run_dir:source.clone(),runs_dir:runs.clone(),max_steps:1,seed:73,resume_run:None};
   // Stop before the first optimizer update to exercise a clean restart point.
-  let stopped_control=Arc::new(AtomicU8::new(STOP));let(tx,rx)=mpsc::channel();execute(config,stopped_control,tx).unwrap();
+  let stopped_control=Arc::new(TrainingControl::stopped());let(tx,rx)=mpsc::channel();execute(config,stopped_control,tx).unwrap();
   let stopped_run=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::Stopped{run_dir,steps}=>{assert_eq!(steps,0);Some(run_dir)},_=>None}).expect("stop event with saved checkpoint");
   assert_eq!(manifest(&stopped_run).unwrap().status,"interrupted");
   let resume=InstructionTrainingJobConfig{dataset_dir:PathBuf::new(),source_run_dir:source.clone(),runs_dir:runs.clone(),max_steps:1,seed:73,resume_run:Some(stopped_run)};
-  let control=Arc::new(AtomicU8::new(RUN));let(tx,rx)=mpsc::channel();execute(resume,control,tx).unwrap();
+  let control=Arc::new(TrainingControl::running());let(tx,rx)=mpsc::channel();execute(resume,control,tx).unwrap();
   let candidate=rx.try_iter().find_map(|event|match event{InstructionTrainingEvent::CandidateReady{run_dir,steps,validation_loss,test_loss}=>{assert_eq!(steps,1);assert!(validation_loss.is_finite()&&test_loss.is_finite());Some(run_dir)},_=>None}).expect("resumed SFT candidate must be evaluated");
   assert_eq!(manifest(&candidate).unwrap().status,"evaluated");
   let backup=promote_instruction_candidate(&candidate,&active).unwrap();assert!(backup.is_none());assert!(NativeLanguageModel::load(&active).is_ok());
