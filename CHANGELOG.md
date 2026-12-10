@@ -1,4 +1,6 @@
 ## Unreleased — Dragon 0.4.1
+- Remove obsolete standalone Training, Knowledge & Learning, and Models navigation instructions from current README, importer, SFT, model activation, and LLM workflow guides; standardize current directions on Model Workshop → Data / Training / Model. Historical release notes retain retired names only to explain past behavior.
+- Refresh the 0.4.1 status guide with the current branch head and exact-head CI state; no workflow run exists for the latest documentation head, so the branch remains unverified.
 - Update the no-model chat guidance to direct users to Model Workshop → Training and explicitly describe verified-candidate promotion; add a regression test preventing the obsolete Training-page wording from returning.
 - Fix the stale Home-page “Add knowledge” shortcut after Training navigation moved into Model Workshop; run 48639225654 caught the removed `Page::Training` variant on both Windows and Ubuntu. The correction is pushed, but no workflow has yet been reported for the latest PR head; it remains unverified.
 - Split the unified Model Workshop into distinct Data, Training, and Model tabs; moved the former combined Data/Training view into separate focused page methods. Full UI audit and service/presentation separation remain outstanding.
