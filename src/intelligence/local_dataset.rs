@@ -374,7 +374,7 @@ fn parse_delimited_rows<R: BufRead>(
                     .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
                 quote_closed = false;
                 record_bytes = 0;
-            } else if b == b'\\n' || b == b'\\r' {
+            } else if b == b'\n' || b == b'\r' {
                 row.push(String::from_utf8(std::mem::take(&mut field))
                     .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
                 rows.push(std::mem::take(&mut row));
@@ -389,7 +389,7 @@ fn parse_delimited_rows<R: BufRead>(
             row.push(String::from_utf8(std::mem::take(&mut field))
                 .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
             record_bytes = 0;
-        } else if b == b'\\n' || b == b'\\r' {
+        } else if b == b'\n' || b == b'\r' {
             row.push(String::from_utf8(std::mem::take(&mut field))
                 .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
             rows.push(std::mem::take(&mut row));
