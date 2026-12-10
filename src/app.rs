@@ -1108,6 +1108,9 @@ impl DragonApp {
     /// Simplified training landing page. Normal intake starts with drag-and-drop;
     /// provenance, mapping and recovery controls remain available under Advanced.
     fn training_page(&mut self, ui: &mut egui::Ui) {
+        // Available RAM changes while other applications run; refresh it when
+        // the training screen is visible instead of trusting startup values.
+        self.hardware = crate::hardware::HardwareSnapshot::detect();
         let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
         let mut accepted = Vec::new();
         let mut structured = Vec::new();
@@ -1331,6 +1334,17 @@ impl DragonApp {
             ui.heading("Training status");
             ui.label(&self.training_status);
             ui.label("Dragon trains its own small CPU Transformer from the prepared dataset. No pretrained weights or remote training service are used.");
+            let available_bytes = self.hardware.available_memory_mb.saturating_mul(1024 * 1024);
+            let budget_mb = crate::intelligence::training_memory_budget(available_bytes) / (1024 * 1024);
+            let profile = crate::intelligence::recommend_profile(available_bytes);
+            egui::Grid::new("training_hardware_budget").num_columns(2).striped(true).show(ui, |ui| {
+                ui.label("Detected CPU threads"); ui.label(self.hardware.logical_cpus.to_string()); ui.end_row();
+                ui.label("Installed RAM"); ui.label(if self.hardware.total_memory_mb == 0 { "Unknown".into() } else { format!("{} MiB", self.hardware.total_memory_mb) }); ui.end_row();
+                ui.label("Currently available RAM"); ui.label(if self.hardware.available_memory_mb == 0 { "Unknown".into() } else { format!("{} MiB", self.hardware.available_memory_mb) }); ui.end_row();
+                ui.label("Safe training memory budget"); ui.label(format!("{} MiB", budget_mb)); ui.end_row();
+                ui.label("Recommended capacity"); ui.label(profile.label()); ui.end_row();
+            });
+            ui.label("Dragon reserves 30% of available RAM for the operating system and other applications, then checks each model's estimated training memory before allocating it.");
             if let Some(metrics) = &self.training_progress {
                 ui.add_space(4.0);
                 egui::Grid::new("training_metrics").num_columns(2).striped(true).show(ui, |ui| {
