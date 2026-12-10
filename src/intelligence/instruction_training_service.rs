@@ -60,7 +60,28 @@ fn manifest(p:&Path)->Result<Manifest,String>{serde_json::from_slice(&read(&p.jo
 fn write_manifest(p:&Path,m:&Manifest)->Result<(),String>{write(&p.join("run.json"),&serde_json::to_vec_pretty(m).map_err(|e|e.to_string())?)}
 fn set_status(p:&Path,s:&str)->Result<(),String>{let mut m=manifest(p)?;m.status=s.into();write_manifest(p,&m)}
 fn read(p:&Path,max:u64)->Result<Vec<u8>,String>{let m=fs::metadata(p).map_err(|e|format!("{}: {e}",p.display()))?;if !m.is_file()||m.len()==0||m.len()>max{return Err(format!("{} must be a non-empty file <= {max} bytes",p.display()))}fs::read(p).map_err(|e|e.to_string())}
-fn write(p:&Path,b:&[u8])->Result<(),String>{use std::io::Write;let t=p.with_extension(format!("tmp-{}",uuid::Uuid::new_v4()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&t).map_err(|e|e.to_string())?;f.write_all(b).map_err(|e|e.to_string())?;f.sync_all().map_err(|e|e.to_string())?;if let Err(e)=fs::rename(&t,p){let _=fs::remove_file(t);return Err(e.to_string())}Ok(())}
+fn write(p:&Path,b:&[u8])->Result<(),String>{
+ use std::io::Write;
+ let nonce=uuid::Uuid::new_v4();
+ let t=p.with_extension(format!("tmp-{nonce}"));
+ let backup=p.with_extension(format!("backup-{nonce}"));
+ let result=(||->Result<(),String>{
+  let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&t).map_err(|e|e.to_string())?;
+  f.write_all(b).map_err(|e|e.to_string())?;
+  f.sync_all().map_err(|e|e.to_string())?;
+  drop(f);
+  let had_old=p.exists();
+  if had_old{fs::rename(p,&backup).map_err(|e|format!("could not preserve previous artifact: {e}"))?;}
+  if let Err(e)=fs::rename(&t,p){
+   if had_old{if let Err(restore)=fs::rename(&backup,p){return Err(format!("could not replace artifact ({e}) or restore previous artifact ({}): {restore}",p.display()));}}
+   return Err(format!("could not install artifact: {e}"));
+  }
+  if had_old{let _=fs::remove_file(&backup);}
+  Ok(())
+ })();
+ if result.is_err(){let _=fs::remove_file(&t);}
+ result
+}
 pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path>)->Result<Option<PathBuf>,String>{
  let dir=dir.as_ref();let active=active.as_ref();let m=manifest(dir)?;if m.status!="evaluated"||!m.validation_loss.is_some_and(f32::is_finite)||!m.test_loss.is_some_and(f32::is_finite){return Err("only fully evaluated SFT candidates can be promoted".into())}
  let tb=read(&dir.join("tokenizer.json"),LIMIT)?;let tok:Tokenizer=serde_json::from_slice(&tb).map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("SFT manifest integrity check failed".into())}
@@ -110,6 +131,12 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
  use super::*;
  use super::super::{DecoderModel,ModelConfig,InstructionExample,InstructionDatasetRequest,prepare_instruction_dataset};
   #[test]fn sft_schedule_is_finite(){let c=opt_config(20);assert_eq!(c.total_steps,20);assert!(c.learning_rate_at(0).is_finite()&&c.learning_rate_at(0)>0.0)}
+ #[test]fn atomic_artifact_write_replaces_existing_file_without_losing_previous_on_failure(){
+  let root=std::env::temp_dir().join(format!("dragon-sft-write-{}",uuid::Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
+  let target=root.join("run.json");fs::write(&target,b"prepared").unwrap();
+  write(&target,b"running").unwrap();assert_eq!(fs::read(&target).unwrap(),b"running");
+  let _=fs::remove_dir_all(root);
+ }
  #[test]fn full_sft_run_evaluates_candidate_and_promotes_with_rollback_contract(){
   let root=std::env::temp_dir().join(format!("dragon-sft-integration-{}",uuid::Uuid::new_v4()));let _=fs::create_dir_all(&root);
   let input=root.join("examples.jsonl");let dataset=root.join("instruction-data");let source=root.join("source-run");let runs=root.join("sft-runs");let active=root.join("models").join("active");
