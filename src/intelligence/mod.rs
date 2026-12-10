@@ -40,7 +40,7 @@ pub use checkpoint::{
 pub use model::{DecoderModel, DecoderModelGradients, ModelError, TrainingStepResult, MAX_REFERENCE_MODEL_PARAMETERS};
 pub use model_config::{ModelConfig, ModelConfigError};
 pub use inference::NativeLanguageModel;
-pub use instruction_dataset::{prepare_instruction_dataset, InstructionDatasetManifest, InstructionDatasetRequest, InstructionDatasetSummary, InstructionExample};
+pub use instruction_dataset::{assess_instruction_dataset, prepare_instruction_dataset, InstructionDatasetManifest, InstructionDatasetReadiness, InstructionDatasetRequest, InstructionDatasetSummary, InstructionExample, InstructionReadinessStatus};
 pub use instruction_corpus::{load_supervised_split, InstructionCorpusError, SupervisedCorpus, SupervisedSequence};
 pub use instruction_runner::{evaluate_instruction_corpus, run_instruction_training, InstructionRunConfig, InstructionRunSummary, InstructionTrainingMetrics};
 pub use instruction_training_service::{promote_instruction_candidate, InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig};
