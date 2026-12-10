@@ -2,7 +2,7 @@
 - Update the no-model chat guidance to direct users to Model Workshop → Training and explicitly describe verified-candidate promotion; add a regression test preventing the obsolete Training-page wording from returning.
 - Fix the stale Home-page “Add knowledge” shortcut after Training navigation moved into Model Workshop; run 48639225654 caught the removed `Page::Training` variant on both Windows and Ubuntu. The correction is pushed, but no workflow has yet been reported for the latest PR head; it remains unverified.
 - Split the unified Model Workshop into distinct Data, Training, and Model tabs; moved the former combined Data/Training view into separate focused page methods. Full UI audit and service/presentation separation remain outstanding.
-- Consolidate Training/Knowledge and Models navigation into a single Model Workshop with Data & Training and Model tabs; deeper page separation and the full UI functional audit remain in progress.
+- Consolidate legacy Training/Knowledge and Models navigation into a single Model Workshop with Data & Training and Model tabs; deeper page separation and the full UI functional audit remain in progress.
 - Verify the corrected instruction split-writer implementation with passing Windows and Ubuntu Rust checks/tests and signed release tooling (run 48637895171 on commit d90f00a). This evidence predates the subsequent Model Workshop UI change, which still requires fresh CI.
 - Verify the corrected JSONL streaming parser and regression fixtures with passing Ubuntu and Windows Rust CI plus signed-release tooling tests (run 48633329519 on commit 7d44141a). This CI result does not represent full 0.4.1 release acceptance.
 
@@ -46,15 +46,15 @@
 - Fix character-profile import authorization: non-private profiles can be added without a privacy attestation, while private conversations still require explicit permission.
 - Clarify that Dexie character archives automatically include their linked full conversation threads; adding a profile does not implicitly approve dialogue for model training.
 - Add regression tests for both non-private and private profile authorization paths.
-- Detect installed and currently available system RAM on Windows, Linux, and macOS; refresh available memory while the Training screen is open.
+- Detect installed and currently available system RAM on Windows, Linux, and macOS; refresh available memory while the Model Workshop Training tab is open.
 - Derive a conservative training budget from 70% of currently available RAM, recommend Low Memory/Balanced/High Capacity accordingly, and reject pretraining or SFT runs whose estimated peak memory exceeds that budget. Unknown memory detection falls back to a conservative 512 MiB budget.
 - Revoke supervised fine-tuning approval whenever the prepared dataset directory is edited, preventing a stale approval from authorizing a different dataset.
-- Simplified Knowledge & Learning into a guided import flow: plain-language format detection, personality/conversation/knowledge classification, and a clear separation between importing character data and training model weights.
+- Simplified Model Workshop Data tab into a guided import flow: plain-language format detection, personality/conversation/knowledge classification, and a clear separation between importing character data and training model weights.
 - Added sensible source, usage-terms, dataset-name, and local output-folder defaults so ordinary imports require fewer manual fields.
 - Moved custom JSON field mapping and provenance editing into collapsed advanced options; retained explicit authorization for private/personal data.
 - Kept training preparation and model changes behind separate review and approval steps.
 
-- Redesigned the primary workspace navigation around Home, Assistant, Knowledge & Learning, Models, and Activity & Health.
+- Redesigned the primary workspace navigation around Home, Assistant, Model Workshop Data tab, Models, and Activity & Health.
 - Moved secondary and incomplete capabilities into a collapsed Advanced section to reduce first-run complexity.
 - Added Home actions for starting a conversation and adding knowledge, plus a concise model/memory/system status summary.
 - Added a background activity summary for imports, dataset preparation, and model training.
@@ -66,14 +66,14 @@
 - Fix all `PersonalityProfile` initializers for the expanded imported-thread and lorebook fields so Windows and Linux builds compile.
 - Import linked Perchance/Dexie lorebook entries alongside character profiles and complete conversations. Dragon retains compact lore text and triggers, drops source embedding caches, links entries through each thread's loreBookId, and supplies lore to the selected personality as untrusted reference notes rather than executable instructions.
 - Preserve complete imported character conversations separately from bounded SFT examples. The Assistant can open and continue a selected imported thread; the local SQLite copy is created once and reused on subsequent opens. Legacy personality profile files remain readable.
-- Replace the Training page's crowded default view with a drag-and-drop landing page; dropped text files are prepared and evaluated in the background, while JSON/JSONL files are previewed and routed to supervised training. Advanced provenance, mapping, and recovery controls remain available on demand.
+- Replace the Model Workshop → Training's crowded default view with a drag-and-drop landing page; dropped text files are prepared and evaluated in the background, while JSON/JSONL files are previewed and routed to supervised training. Advanced provenance, mapping, and recovery controls remain available on demand.
 - Increase native pretraining capacity to a 1,024-token vocabulary and a 96-wide, 3-layer decoder; raise generic corpus limits to 16 MiB train and 4 MiB per evaluation split. Keep legacy 64-wide, 2-layer checkpoints resumable. Balanced and High Capacity profiles remain definitions and are not yet selectable trainer configurations.
 - Integrate JSON and JSONL into the desktop SFT workflow: background preview, nested dotted-path field mapping, arrays/common record containers, question/answer and instruction/response pairs, conversation message pairing, and knowledge-record conversion. Previewed examples feed the existing provenance-aware, source-isolated split preparation; source files remain untouched and training still requires separate explicit approval. Add an end-to-end preparation test.
 - Add Low Memory (default), Balanced, and High Capacity training profile definitions with monotonic dataset/model limits and conservative available-RAM assessment helpers. These profiles are exposed as reusable policy primitives; the existing trainer/UI has not yet been switched to profile-driven allocation.
 - Make dataset provenance fields (source description, license/terms, language, and collection date) optional. Private-data declaration remains optional when not applicable; if private data is declared, explicit authorization is still required.
 - Automatically evaluate every prepared text dataset before offering training: verify manifest version, train/validation/test hashes and record counts, report duplicate and trainer-capacity warnings, and require explicit user approval before Start Training is enabled. Evaluation runs in the background; failed integrity checks block training.
 - Add desktop drag-and-drop dataset intake for UTF-8 text/Markdown/CSV files and recursively scanned folders; route JSONL files to the existing supervised instruction fine-tuning workflow, auto-select a local dataset output directory, and keep preparation/training behind provenance review and explicit user actions.
-- Streamline the Training page with a clear pretraining-versus-instruction-tuning quick start and a selector for evaluated Dragon starting models, avoiding manual run-path entry in the common workflow.
+- Streamline the Model Workshop → Training with a clear pretraining-versus-instruction-tuning quick start and a selector for evaluated Dragon starting models, avoiding manual run-path entry in the common workflow.
 - Remove the earlier character-count pre-trim before inference so tokenizer-aware context packing, rather than approximate character counts, decides which conversation turns fit.
 - Add configurable native decoding controls: temperature, nucleus (top-p) sampling, recent-output repetition penalty, and a reproducible sampling seed. Settings apply to the next reply and remain backward-compatible with older configuration files.
 - Improve native inference context packing using the model's actual token window: preserve Dragon's core instruction and system messages, discard oldest conversational turns first, and retain the newest turn when truncation is unavoidable.
@@ -90,13 +90,13 @@
 - Reject malformed, oversized, unauthorized/missing provenance fields, and over-context examples instead of silently truncating training targets. Add tests for response-mask alignment, split integrity, and overlong examples.
 - Document the current boundary: masked loss/backpropagation and a separate resumable SFT worker are still required before this corpus can be used to fine-tune weights.
 - Fix: the Assistant now tells the user whether no model is installed or an installed model failed to load (with the reason), instead of saying model loading is "planned for a later release".
-- Fix: the Training page no longer stays stuck in "running" if the training worker exits without a final event; a stopped run with zero steps no longer claims a checkpoint path.
+- Fix: the Model Workshop → Training no longer stays stuck in "running" if the training worker exits without a final event; a stopped run with zero steps no longer claims a checkpoint path.
 - Fix: failing to start the training or update-check worker thread is reported in the UI instead of panicking at startup/click.
 - Harden model promotion: staged files are flushed to disk and the staged copy is verified before it replaces the active model.
 - Add native Assistant inference through Dragon's own autoregressive Transformer: verified tokenizer, dataset-manifest, and checkpoint loading; greedy next-token generation; bounded prompt/context handling; cooperative cancellation; and a 128-token generation cap.
 - Add a final-position-only logits path so generation avoids allocating the full sequence-by-vocabulary logits matrix on every token; verify it matches the last row of the reference forward pass.
 - Load only explicitly staged artifacts from data/models/active. Reject incomplete, corrupt, mismatched, or oversized artifacts; never substitute random weights or remote inference. If no model is installed, preserve the usable conversation UI and report that no model is configured.
-- Add a Native Models page describing the active artifact contract and low-memory checkpoint limit, plus tests for native checkpoint loading, generation bounds, incomplete artifacts, and lossy UTF-8 decoding.
+- Add a Native Model Workshop Model tab describing the active artifact contract and low-memory checkpoint limit, plus tests for native checkpoint loading, generation bounds, incomplete artifacts, and lossy UTF-8 decoding.
 - Fix: assistant replies are collected every frame, so navigating away from the Assistant page cannot leave a finished reply unsaved.
 - Add a Stop button and cooperative request cancellation. Cancelled queued requests are skipped; cancelled output is discarded; the user question remains in history.
 - Fix: blank model replies are reported rather than saved as empty messages.
@@ -104,10 +104,10 @@
 - Add tests for real queued cancellation, rejected-send rollback, in-flight cancellation, blank replies, history bounds, and conversation storage.
 
 - Add disk-backed token-corpus training batches and explicit-approval conversation dataset preparation with source-level split isolation. Training reads bounded token batches from disk, but conversation preparation still materializes approved examples and encoded split tokens in memory; use modest datasets on low-memory devices. The engine milestone does not yet wire training controls, disk-backed validation, checkpoint promotion, or native Assistant inference into the desktop UI.
-- Connect the local dataset-preparation module to the desktop Training page. Users can enter local UTF-8 source paths, provenance/license/language/date metadata, choose an output directory, and explicitly authorize private data before preparation.
+- Connect the local dataset-preparation module to the desktop Model Workshop → Training. Users can enter local UTF-8 source paths, provenance/license/language/date metadata, choose an output directory, and explicitly authorize private data before preparation.
 - Export the dataset-preparation API and update the dataset guide and README with the active GUI workflow and its memory/training limitations.
 
-- Connect the Training page to a background native training worker: learn a byte-BPE tokenizer from the selected train split, write a disk-backed token corpus, train a small CPU Transformer, and save resumable checkpoints.
+- Connect the Model Workshop → Training to a background native training worker: learn a byte-BPE tokenizer from the selected train split, write a disk-backed token corpus, train a small CPU Transformer, and save resumable checkpoints.
 - Add live training metrics and in-run pause/resume/stop controls. Stop requests are honored between optimizer steps and preserve the latest checkpoint.
 - Evaluate held-out validation and test splits before presenting a candidate. Explicit promotion verifies tokenizer/manifest/checkpoint compatibility and atomically swaps the active artifact directory while preserving the previous model as a rollback directory.
 - Add a low-memory starter profile with strict source-split byte limits, bounded sequence batches, and no automatic promotion. Restart Dragon after promotion to load the newly active model.
