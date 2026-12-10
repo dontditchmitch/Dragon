@@ -1,4 +1,6 @@
 ## Unreleased — Dragon 0.4.1
+- Consolidate documentation navigation and ownership: `docs/README.md` is the compact index, `docs/0.4.1-STATUS.md` is the authoritative release-status record, and feature/architecture guides own their detailed contracts. Keep implementation claims tied to verification and link to detailed guides instead of repeating their procedures.
+- Refresh 0.4.1 status with successful pull-request CI run `48630727333` for head `1e442e0a7cfc23822fa86565499e934b77970ff9`; runtime, importer, Model Workshop, source restructuring, and migration blockers remain open.
 - Record the successful Windows and Ubuntu Rust check/test jobs and signed release-tooling job for PR #36 commit `85ed2ab`; this is CI evidence only and does not close runtime, migration, or end-to-end release gates.
 - Keep the responsibility-based source-tree restructuring and schema-versioned runtime-data migration documented in `docs/FILE-STRUCTURE-PLAN.md` and `docs/0.4.1-STATUS.md` as required, unfinished 0.4.1 work until implementation and migration tests are complete.
 - Add a documentation index and a versioned 0.4.1 file-system restructuring plan covering source ownership, runtime data boundaries, schema-versioned migration, compatibility, backup, verification, and rollback.
