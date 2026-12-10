@@ -313,6 +313,13 @@ fn train_and_evaluate(
             intermediate_size: 192,
         };
         model_config.validate().map_err(|error| error.to_string())?;
+        let hardware = crate::hardware::HardwareSnapshot::detect();
+        let available_bytes = hardware.available_memory_mb.saturating_mul(1024 * 1024);
+        let estimate = model_config.estimate_memory(1, TRAINING_SEQUENCE_LENGTH, 0)
+            .map_err(|error| error.to_string())?;
+        let required_bytes = estimate.training_bytes()
+            .ok_or_else(|| "training memory estimate overflowed".to_owned())?;
+        super::check_training_memory(required_bytes, available_bytes)?;
         let model = DecoderModel::new(model_config, run_manifest.seed)
             .map_err(|error| error.to_string())?;
         let training_config = TrainingConfig {
