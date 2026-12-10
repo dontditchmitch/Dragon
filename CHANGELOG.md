@@ -1,4 +1,6 @@
 ## Unreleased — Dragon 0.4.1
+- Record the successful Windows and Ubuntu Rust check/test jobs and signed release-tooling job for PR #36 commit `85ed2ab`; this is CI evidence only and does not close runtime, migration, or end-to-end release gates.
+- Keep the responsibility-based source-tree restructuring and schema-versioned runtime-data migration documented in `docs/FILE-STRUCTURE-PLAN.md` and `docs/0.4.1-STATUS.md` as required, unfinished 0.4.1 work until implementation and migration tests are complete.
 - Add a documentation index and a versioned 0.4.1 file-system restructuring plan covering source ownership, runtime data boundaries, schema-versioned migration, compatibility, backup, verification, and rollback.
 - Expand 0.4.1 release scope to include the actual source-tree and runtime-data layout migration; document the migration as incomplete until code, tests, and upgrade-path verification land.
 - Reconcile README, implementation status, and release documentation so planned architecture changes are not described as already implemented.
