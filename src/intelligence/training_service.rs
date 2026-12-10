@@ -455,6 +455,19 @@ fn train_and_evaluate(
     Ok(())
 }
 
+/// Accept the current trainer architecture and the previous released architecture.
+/// Keeping both here allows interrupted runs created before the capacity increase
+/// to remain recoverable without hiding checkpoints produced by the current trainer.
+fn is_supported_run_architecture(config: &super::ModelConfig, vocabulary_size: usize) -> bool {
+    let common = config.vocab_size == vocabulary_size
+        && config.context_length == 128
+        && config.num_attention_heads == 4;
+    common && (
+        (config.hidden_size == 96 && config.num_layers == 3 && config.intermediate_size == 192)
+        || (config.hidden_size == 64 && config.num_layers == 2 && config.intermediate_size == 128)
+    )
+}
+
 /// Return recoverable runs and evaluated candidates with intact local artifacts.
 /// Checkpoint integrity and compatibility are verified before a run is resumed or promoted.
 pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRunInfo>, String> {
@@ -504,12 +517,7 @@ pub fn find_resumable_runs(runs_dir: impl AsRef<Path>) -> Result<Vec<TrainingRun
         if restored.progress.seed != manifest.seed
             || restored.optimizer.config() != &expected_optimizer_config
             || restored.progress.optimizer_step > manifest.max_steps
-            || model_config.vocab_size != tokenizer.vocabulary_size()
-            || model_config.context_length != 128
-            || model_config.hidden_size != 64
-            || model_config.num_layers != 2
-            || model_config.num_attention_heads != 4
-            || model_config.intermediate_size != 128
+            || !is_supported_run_architecture(model_config, tokenizer.vocabulary_size())
             || (!restored.progress.run_config_json.is_empty()
                 && Some(&restored.progress.run_config_json) != expected_identity.as_ref())
             || (restored.progress.optimizer_step > 0 && restored.progress.run_config_json.is_empty())
@@ -722,6 +730,25 @@ mod tests {
     }
 
     #[test]
+    fn resumable_run_architecture_accepts_current_and_legacy_models_only() {
+        let current = super::super::ModelConfig {
+            vocab_size: 256, context_length: 128, hidden_size: 96,
+            num_layers: 3, num_attention_heads: 4, intermediate_size: 192,
+        };
+        let legacy = super::super::ModelConfig {
+            vocab_size: 256, context_length: 128, hidden_size: 64,
+            num_layers: 2, num_attention_heads: 4, intermediate_size: 128,
+        };
+        let unsupported = super::super::ModelConfig {
+            hidden_size: 80, ..current.clone()
+        };
+        assert!(is_supported_run_architecture(&current, 256));
+        assert!(is_supported_run_architecture(&legacy, 256));
+        assert!(!is_supported_run_architecture(&unsupported, 256));
+        assert!(!is_supported_run_architecture(&current, 512));
+    }
+
+    #[test]
     fn discovers_only_runs_with_verified_checkpoint_and_corpus_artifacts() {
         let root = temp_dir();
         let run_dir = root.join("run-fixture");
@@ -740,8 +767,8 @@ mod tests {
         let dataset_hash = hex::encode(Sha256::digest(dataset_bytes));
         let mut model = DecoderModel::new(ModelConfig {
             vocab_size: tokenizer.vocabulary_size(), context_length: 128,
-            hidden_size: 64, num_layers: 2, num_attention_heads: 4,
-            intermediate_size: 128,
+            hidden_size: 96, num_layers: 3, num_attention_heads: 4,
+            intermediate_size: 192,
         }, 42).unwrap();
         let mut optimizer = AdamW::new(TrainingConfig {
             warmup_steps: 20, total_steps: 20, ..TrainingConfig::default()
