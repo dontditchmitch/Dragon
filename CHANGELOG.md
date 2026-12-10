@@ -1,5 +1,6 @@
 ## Unreleased
-- Prevent character-data loading crashes on low-memory systems by avoiding per-frame cloning of full imported conversation threads and full personality profiles in the Assistant UI.
+- Fix an immediate memory spike while previewing imported character archives by borrowing profile data during UI rendering and cloning it only after explicit import.
+
 
 ## Unreleased
 - Fix all `PersonalityProfile` initializers for the expanded imported-thread and lorebook fields so Windows and Linux builds compile.
