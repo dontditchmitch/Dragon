@@ -14,10 +14,12 @@ concurrency:
 
 jobs:
   validate:
+    if: github.ref == 'refs/heads/main'
     name: Shared cross-platform CI
     uses: ./.github/workflows/ci.yml
 
   prepare-key:
+    if: github.ref == 'refs/heads/main'
     name: Derive updater trust key
     runs-on: ubuntu-latest
     outputs:
@@ -39,6 +41,7 @@ jobs:
           echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
 
   build:
+    if: github.ref == 'refs/heads/main'
     name: Build ${{ matrix.target }}
     needs: [validate, prepare-key]
     strategy:
@@ -128,6 +131,7 @@ jobs:
           retention-days: 3
 
   publish:
+    if: github.ref == 'refs/heads/main'
     name: Publish signed rolling update
     needs: [build, prepare-key]
     runs-on: ubuntu-latest
