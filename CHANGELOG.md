@@ -5,6 +5,7 @@
 - Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
 
 ## Unreleased
+- Require fresh private-data authorization when the selected character file, source/license metadata, or JSON field mapping changes.
 - Treat parser-detected private character archives as authoritative; the UI can no longer uncheck privacy classification to bypass authorization.
 - Reset private-import consent when the selected source file changes, and invalidate stale SFT preparation status when source metadata or JSON mapping changes.
 - Prevent pretraining, supervised fine-tuning, and dataset preparation/resume actions from starting concurrently.
