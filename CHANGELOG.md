@@ -5,6 +5,9 @@
 - Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
 
 ## Unreleased
+- Fix character-profile import authorization: non-private profiles can be added without a privacy attestation, while private conversations still require explicit permission.
+- Clarify that Dexie character archives automatically include their linked full conversation threads; adding a profile does not implicitly approve dialogue for model training.
+- Add regression tests for both non-private and private profile authorization paths.
 - Detect installed and currently available system RAM on Windows, Linux, and macOS; refresh available memory while the Training screen is open.
 - Derive a conservative training budget from 70% of currently available RAM, recommend Low Memory/Balanced/High Capacity accordingly, and reject pretraining or SFT runs whose estimated peak memory exceeds that budget. Unknown memory detection falls back to a conservative 512 MiB budget.
 - Revoke supervised fine-tuning approval whenever the prepared dataset directory is edited, preventing a stale approval from authorizing a different dataset.
