@@ -156,7 +156,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intelligence::{ModelConfig, SupervisedSequence, TrainingConfig};
+    use crate::intelligence::{load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata, ModelConfig, SupervisedSequence, Tokenizer, TrainingConfig};
     fn corpus() -> SupervisedCorpus {
         SupervisedCorpus {
             sequences: vec![
@@ -193,6 +193,89 @@ mod tests {
         assert_eq!(checkpoints, 2);
         assert!(summary.final_validation_loss.unwrap().is_finite());
     }
+    #[test]
+    fn interrupted_sft_resumes_identically_to_uninterrupted_training() {
+        use std::{cell::Cell, fs};
+
+        let training = corpus();
+        let config = InstructionRunConfig {
+            max_steps: 4,
+            checkpoint_interval: 2,
+            validation_interval: 0,
+        };
+        let optimizer_config = TrainingConfig {
+            learning_rate: 1e-3,
+            warmup_steps: 0,
+            total_steps: 4,
+            ..TrainingConfig::default()
+        };
+        let tokenizer = Tokenizer::train(["dragon supervised resume fixture"], 256, 2).unwrap();
+        let metadata = CheckpointMetadata {
+            tokenizer_sha256: tokenizer_fingerprint(&tokenizer).unwrap(),
+            dataset_manifest_sha256: "d".repeat(64),
+            code_revision: "test".into(),
+            created_unix_seconds: 1,
+        };
+        let checkpoint_path = std::env::temp_dir()
+            .join(format!("dragon-sft-resume-{}.ckpt", std::process::id()));
+
+        let mut uninterrupted_model = model();
+        let mut uninterrupted_optimizer =
+            AdamW::new(optimizer_config.clone(), uninterrupted_model.parameter_count() as usize).unwrap();
+        let mut uninterrupted_progress = TrainingProgress {
+            optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
+            seed: 17, run_config_json: String::new(),
+        };
+        run_instruction_training(
+            &mut uninterrupted_model, &mut uninterrupted_optimizer, &training, None,
+            &mut uninterrupted_progress, &config, || false, |_, _, _| Ok(()), |_| {},
+        ).unwrap();
+
+        let mut interrupted_model = model();
+        let mut interrupted_optimizer =
+            AdamW::new(optimizer_config, interrupted_model.parameter_count() as usize).unwrap();
+        let mut interrupted_progress = TrainingProgress {
+            optimizer_step: 0, tokens_processed: 0, next_batch_index: 0,
+            seed: 17, run_config_json: String::new(),
+        };
+        let progress_reports = Cell::new(0_u64);
+        let interrupted = run_instruction_training(
+            &mut interrupted_model, &mut interrupted_optimizer, &training, None,
+            &mut interrupted_progress, &config,
+            || progress_reports.get() >= 2,
+            |model, optimizer, progress| save_checkpoint(
+                &checkpoint_path, model, optimizer, progress.clone(), metadata.clone(),
+            ).map_err(|error| error.to_string()),
+            |_| progress_reports.set(progress_reports.get() + 1),
+        ).unwrap();
+        assert!(interrupted.stopped_early);
+        assert_eq!(interrupted_progress.optimizer_step, 2);
+        assert_eq!(interrupted_progress.next_batch_index, 2);
+
+        let restored = load_checkpoint(
+            &checkpoint_path, &metadata.tokenizer_sha256, &metadata.dataset_manifest_sha256,
+        ).unwrap();
+        let mut resumed_model = restored.model;
+        let mut resumed_optimizer = restored.optimizer;
+        let mut resumed_progress = restored.progress;
+        let continuation = InstructionRunConfig { max_steps: 2, ..config };
+        run_instruction_training(
+            &mut resumed_model, &mut resumed_optimizer, &training, None,
+            &mut resumed_progress, &continuation, || false, |_, _, _| Ok(()), |_| {},
+        ).unwrap();
+
+        assert_eq!(
+            resumed_model.checkpoint_parameters(),
+            uninterrupted_model.checkpoint_parameters(),
+        );
+        assert_eq!(resumed_optimizer.state(), uninterrupted_optimizer.state());
+        assert_eq!(resumed_progress, uninterrupted_progress);
+        let _ = fs::remove_file(&checkpoint_path);
+        let _ = fs::remove_file(checkpoint_path.with_file_name(
+            format!("{}.bak", checkpoint_path.file_name().unwrap().to_string_lossy()),
+        ));
+    }
+
     #[test]
     fn response_only_runner_rejects_empty_supervision() {
         let mut model = model();
