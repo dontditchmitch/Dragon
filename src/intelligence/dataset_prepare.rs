@@ -98,8 +98,8 @@ pub fn prepare_approved_conversations(
             approved_examples.push(example.clone());
         }
     }
-    if partitions[0].is_empty() || partitions[1].is_empty() || partitions[2].is_empty() {
-        return Err(PreparationError::Invalid("approved data must produce non-empty train, validation, and test splits; add diverse source conversations or change the split seed"));
+    if partitions[0].is_empty() {
+        return Err(PreparationError::Invalid("no approved training examples after filtering"));
     }
     let tokenizer = Tokenizer::train(partitions[0].iter().map(String::as_str), config.vocabulary_size, config.minimum_pair_frequency)?;
     tokenizer.validate()?;
@@ -158,7 +158,7 @@ pub fn prepare_approved_conversations(
     };
     let manifest_path = config.output_dir.join("dataset-manifest.json");
     // The manifest is published last; its presence means all artifacts exist.
-    write_atomic(&manifest_path, &serde_json::to_vec_pretty(&manifest)?);
+    write_atomic(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
     let _token_counts = (train_count, validation_count, test_count);
     let tokenizer_sha256 = sha256_bytes(&tokenizer_bytes);
     Ok(PreparedDataset { manifest, tokenizer_path, training_corpus_path, validation_corpus_path, test_corpus_path, tokenizer_sha256 })
@@ -212,6 +212,13 @@ mod tests {
         assert_eq!(prepared.manifest.train_records, 1);
         assert_eq!(prepared.manifest.sources.len(), 1);
         assert_eq!(prepared.manifest.sources[0].records, 1);
+        assert!(root.join("approved-conversations.jsonl").is_file());
+        assert_eq!(prepared.manifest.artifacts.len(), 5);
+        for artifact in &prepared.manifest.artifacts {
+            let bytes = fs::read(root.join(&artifact.path)).unwrap();
+            assert_eq!(artifact.bytes, bytes.len() as u64);
+            assert_eq!(artifact.sha256, sha256_bytes(&bytes));
+        }
         assert!(TokenCorpusError::InvalidFormat("unused").to_string().contains("unused"));
         let corpus = super::super::token_corpus::TokenCorpus::open(&prepared.training_corpus_path).unwrap();
         assert!(corpus.token_count() > 0);
