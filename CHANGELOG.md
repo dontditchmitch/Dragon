@@ -1,4 +1,11 @@
 ## Unreleased
+- Redesigned the primary workspace navigation around Home, Assistant, Knowledge & Learning, Models, and Activity & Health.
+- Moved secondary and incomplete capabilities into a collapsed Advanced section to reduce first-run complexity.
+- Added Home actions for starting a conversation and adding knowledge, plus a concise model/memory/system status summary.
+- Added a background activity summary for imports, dataset preparation, and model training.
+- Preserved existing backend workflows and settings while making everyday assistant use the primary path.
+
+## Unreleased
 - Fix an immediate memory spike while previewing imported character archives by borrowing profile data during UI rendering and cloning it only after explicit import.
 
 
