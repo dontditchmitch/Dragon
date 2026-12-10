@@ -1,39 +1,37 @@
 # Dragon documentation
 
-This index is the entry point for Dragon documentation. **Implementation status lives in [0.4.1 Status](0.4.1-STATUS.md)**; architecture proposals and historical milestone documents do not prove that a feature is currently implemented.
+Start here. **[0.4.1 implementation status](0.4.1-STATUS.md) is the source of truth for what is implemented, what remains blocked, and whether the release is ready.** Design documents and roadmaps are not evidence that a feature has shipped.
 
-## Getting started and testing
+## Start, build, and test
 
-- [Project README](../README.md) — current overview, prerequisites, build and launch.
-- [Beta testing](../BETA-TESTING.md) — supported test scripts and diagnostic collection.
-- [Beta test checklist](../BETA-TEST-CHECKLIST.md) — manual smoke-test checklist.
+- [Project README](../README.md) — overview, prerequisites, and first build.
+- [Beta testing](../BETA-TESTING.md) — automated test scripts and diagnostic collection.
+- [Beta checklist](../BETA-TEST-CHECKLIST.md) — manual runtime and release-gate checks.
 
-## 0.4.1 release work
+## Current release and development
 
-- [0.4.1 implementation status](0.4.1-STATUS.md) — verified foundations, blockers, and release gate.
-- [0.4.1 file-system restructuring plan](FILE-STRUCTURE-PLAN.md) — target source/runtime layout and safe migration contract.
-- [Dataset preparation](DATASET-PREPARATION.md) — import, preparation, provenance, and readiness contracts.
-- [Instruction tuning](INSTRUCTION-TUNING.md) — response-only SFT corpus and lifecycle.
-- [Local model activation](LOCAL-MODEL-ACTIVATION.md) — active checkpoint artifact contract and inference limits.
-- [Dragon LLM roadmap](DRAGON-LLM-ROADMAP.md) — from-scratch model development plan.
+- [0.4.1 status](0.4.1-STATUS.md) — authoritative implementation status and release blockers.
+- [LLM roadmap](DRAGON-LLM-ROADMAP.md) — model-development direction and milestone history.
+- [Dataset preparation](DATASET-PREPARATION.md) — supported inputs, preparation, provenance, and readiness.
+- [Instruction tuning](INSTRUCTION-TUNING.md) — separate response-only SFT workflow.
+- [Local model activation](LOCAL-MODEL-ACTIVATION.md) — checkpoint artifact contract and inference limits.
+- [File structure and migration](FILE-STRUCTURE-PLAN.md) — required source organization and safe runtime-data migration.
 
-## Architecture and operations
+## Architecture, security, and operations
 
-- [Distributed coordination](DISTRIBUTED-COORDINATION.md) — quorum and leadership safety model.
-- [Dragon Cloud Services](DRAGON-CLOUD-SERVICES.md) — encrypted backup, update distribution, and recovery contracts.
-- [Encrypted backup](ENCRYPTED-BACKUP.md) — local encrypted SQLite backup format.
-- [Updater bootstrap](UPDATER-BOOTSTRAP.md) — Main Body update installation and rollback.
-- [Release publishing](RELEASE-PUBLISHING.md) — signed Windows/Linux release publishing.
+- [Distributed coordination](DISTRIBUTED-COORDINATION.md) — coordination and leadership design.
+- [Dragon Cloud Services](DRAGON-CLOUD-SERVICES.md) — service, backup, update, and recovery contracts.
+- [Encrypted backup](ENCRYPTED-BACKUP.md) — encrypted local backup format.
+- [Updater bootstrap](UPDATER-BOOTSTRAP.md) — update installation and rollback.
+- [Release publishing](RELEASE-PUBLISHING.md) — signed Windows/Linux release workflow.
+- [Secure peer protocol](SECURE-PEER-PROTOCOL.md) — peer pairing and transport status/design.
+- [Noise identity binding](NOISE-IDENTITY-BINDING.md) — identity binding to the Noise XX handshake.
 
-## Security
+## How these documents fit together
 
-- [Secure peer protocol](SECURE-PEER-PROTOCOL.md) — pairing and authenticated transport design/status.
-- [Noise identity binding](NOISE-IDENTITY-BINDING.md) — Ed25519 identity binding to a Noise XX transcript.
+- Use the status page for current truth; do not infer implementation from a roadmap or design.
+- Use feature guides for detailed procedures and contracts; link to them rather than duplicating their content in overview documents.
+- Keep historical milestone notes only when they explain compatibility or design decisions. Label superseded guidance clearly.
+- Update links and every affected guide, script, and changelog entry when behavior or paths change.
+- Never include real user data, conversations, credentials, databases, logs, datasets, or model artifacts in documentation examples or Git.
 
-## Documentation rules
-
-- Describe current behavior only when it is implemented and verified; otherwise label it planned or in progress.
-- Do not describe CI compilation as proof of runtime behavior, memory bounds, secure transport, or end-to-end model capability.
-- Keep versioned release status and changelog entries synchronized with code and tests.
-- Treat user datasets, conversations, credentials, databases, logs, and model artifacts as private local data; never include real user data in examples or fixtures.
-- When a path, command, workflow, UI label, or supported platform changes, update every affected guide and script in the same change.
