@@ -154,15 +154,18 @@ pub fn save_checkpoint(
         file.sync_all().map_err(|error| error.to_string())?;
         drop(file);
 
+        // Never discard an existing recovery checkpoint before the new
+        // primary is installed. It may be the only intact copy when the
+        // primary was damaged by an interrupted write.
         let had_old = path.exists();
-        if had_old {
-            if backup.exists() {
-                fs::remove_file(&backup).map_err(|error| error.to_string())?;
-            }
+        let had_backup = backup.exists();
+        if had_old && !had_backup {
             fs::rename(path, &backup).map_err(|error| error.to_string())?;
+        } else if had_old {
+            fs::remove_file(path).map_err(|error| error.to_string())?;
         }
         if let Err(error) = fs::rename(&temp, path) {
-            if had_old {
+            if !path.exists() && backup.exists() {
                 let _ = fs::rename(&backup, path);
             }
             return Err(error.to_string());
@@ -479,9 +482,16 @@ mod tests {
         save_checkpoint(&path, &model, &optimizer, progress, metadata).unwrap();
         let backup = sibling(&path, ".bak");
         assert!(backup.exists());
+        let backup_bytes = fs::read(&backup).unwrap();
         fs::write(&path, b"damaged primary checkpoint").unwrap();
         let recovered = load_checkpoint(&path, &tokenizer_hash, &dataset_hash).unwrap();
         assert_eq!(recovered.model.checkpoint_parameters(), model.checkpoint_parameters());
+
+        // Repairing the primary must not delete the only known-good backup
+        // before the replacement is safely installed.
+        save_checkpoint(&path, &model, &optimizer, progress, metadata).unwrap();
+        assert!(load_checkpoint(&path, &tokenizer_hash, &dataset_hash).is_ok());
+        assert_eq!(fs::read(&backup).unwrap(), backup_bytes);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(backup);
     }
