@@ -32,7 +32,7 @@ Prepared datasets and model artifacts remain local and must stay outside Git. Th
 
 ## Conversation dataset readiness
 
-The approved-conversation preparation flow also exposes a read-only readiness assessment through `assess_prepared_conversations(output_dir)`. It first verifies the format-v2 manifest and every recorded artifact's SHA-256 and byte size, then checks that the tokenizer parses and validates, that the three token corpora are structurally valid, and that the preserved approved examples and source-provenance totals agree with the split counts.
+The approved-conversation preparation flow also exposes a read-only readiness assessment through `assess_prepared_conversations(output_dir)`. It first verifies the format-v2 manifest and every recorded artifact's SHA-256 and byte size, then checks that the tokenizer parses and validates, that the three token corpora are structurally valid and every token ID fits the tokenizer vocabulary (checked as a bounded streaming scan), and that the preserved approved examples and source-provenance totals agree with the split counts.
 
 The readiness policy currently requires at least 10 training conversations, 2 validation conversations, and 2 test conversations, plus enough tokens in every split for one complete default 128-token next-token batch (129 tokens). It reports one of three states:
 
