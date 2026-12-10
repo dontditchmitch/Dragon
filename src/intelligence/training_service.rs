@@ -4,6 +4,7 @@
 //! dataset manifest, disk-backed token corpora, run configuration, and a
 //! checksummed model/optimizer checkpoint. Nothing is committed to Git.
 use super::{
+    training_control::{TrainingControl, TrainingControlState},
     evaluate_corpus, load_checkpoint, run_training_from_token_corpus,
     tokenizer_fingerprint, write_token_corpus, AdamW, CheckpointMetadata,
     DecoderModel, ModelConfig, TokenCorpus, Tokenizer, TrainingConfig,
@@ -15,7 +16,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU8, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc,
     },
@@ -23,9 +23,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const CONTROL_RUNNING: u8 = 0;
-const CONTROL_PAUSED: u8 = 1;
-const CONTROL_STOP: u8 = 2;
 const MAX_TRAIN_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_EVAL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_EVAL_TOKENS: u64 = 4_000_000;
@@ -108,13 +105,13 @@ pub enum TrainingEvent {
 
 pub struct TrainingJob {
     receiver: Receiver<TrainingEvent>,
-    control: Arc<AtomicU8>,
+    control: Arc<TrainingControl>,
 }
 
 impl TrainingJob {
     pub fn start(config: TrainingJobConfig) -> Self {
         let (sender, receiver) = mpsc::channel();
-        let control = Arc::new(AtomicU8::new(CONTROL_RUNNING));
+        let control = Arc::new(TrainingControl::running());
         let worker_control = Arc::clone(&control);
         let worker_sender = sender.clone();
         let spawned = thread::Builder::new()
@@ -132,9 +129,9 @@ impl TrainingJob {
         Self { receiver, control }
     }
 
-    pub fn pause(&self) { self.control.store(CONTROL_PAUSED, Ordering::Release); }
-    pub fn resume(&self) { self.control.store(CONTROL_RUNNING, Ordering::Release); }
-    pub fn stop(&self) { self.control.store(CONTROL_STOP, Ordering::Release); }
+    pub fn pause(&self) { self.control.pause(); }
+    pub fn resume(&self) { self.control.resume(); }
+    pub fn stop(&self) { self.control.stop(); }
 
     pub fn try_recv(&self) -> Result<TrainingEvent, mpsc::TryRecvError> {
         self.receiver.try_recv()
@@ -143,7 +140,7 @@ impl TrainingJob {
 
 fn run_job(
     config: TrainingJobConfig,
-    control: Arc<AtomicU8>,
+    control: Arc<TrainingControl>,
     events: Sender<TrainingEvent>,
 ) -> Result<(), String> {
     if config.resume_run.is_none() && (config.max_steps == 0 || config.max_steps > 100_000) {
@@ -238,7 +235,7 @@ fn prepare_new_run(config: &TrainingJobConfig) -> Result<PathBuf, String> {
 
 fn train_and_evaluate(
     run_dir: &Path,
-    control: &Arc<AtomicU8>,
+    control: &Arc<TrainingControl>,
     events: &Sender<TrainingEvent>,
 ) -> Result<(), String> {
     let run_manifest = read_run_manifest(run_dir)?;
@@ -391,9 +388,9 @@ fn train_and_evaluate(
             move || {
                 let mut announced_pause = false;
                 loop {
-                    match pause_state.load(Ordering::Acquire) {
-                        CONTROL_STOP => return true,
-                        CONTROL_PAUSED => {
+                    match pause_state.state() {
+                        TrainingControlState::Stop => return true,
+                        TrainingControlState::Paused => {
                             if !announced_pause {
                                 let _ = pause_events.send(TrainingEvent::Paused);
                                 announced_pause = true;
