@@ -9,7 +9,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-HEADING_RE = re.compile(r"^##\\s+\\[?([0-9]+(?:\\.[0-9]+){1,3})\\]?(?:\\s|$)", re.MULTILINE)
+HEADING_RE = re.compile(r"^##\s+\[?([0-9]+(?:\.[0-9]+){1,3})\]?(?:\s|$)", re.MULTILINE)
 
 
 def package_version(text: str) -> str:
