@@ -197,8 +197,7 @@ impl DragonApp {
                 self.page = Page::Updates;
             }
         });
-        if save {
-            let result = (|| -> anyhow::Result<()> {
+        if save {            let result = (|| -> anyhow::Result<()> {
                 anyhow::ensure!(
                     ["stable", "beta", "development"].contains(&self.settings.update_channel.as_str()),
                     "Choose a supported update channel."
@@ -397,8 +396,7 @@ impl DragonApp {
                                 ui.selectable_value(
                                     &mut self.selected_personality_thread_id,
                                     Some(thread_id.clone()),
-                                    format!("{} ({} messages)", thread_name, turn_count),
-                                );
+                                    format!("{} ({} messages)", thread_name, turn_count),                                );
                             }
                         });
                     let can_continue = !busy && self.selected_personality_thread_id.is_some();
@@ -597,8 +595,7 @@ impl DragonApp {
                             ui.label(partial);
                         });
                     } else {
-                        ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });
-                    }
+                        ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });                    }
                 }
             });
 
@@ -794,15 +791,14 @@ impl DragonApp {
         ui.label("Choose a JSON, JSONL, TXT, or Markdown file. Dragon detects the format and organizes conversations, personality details, and reference knowledge. Original files are never modified.");
         ui.label("Training is a separate, optional step. Importing a character does not change model weights.");
         ui.label("File path (you can also drop a file into this window):");
-        if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+        if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_private_authorized = false; self.sft_prepare_status = None; }
         let mut mapping_changed = false;
         ui.collapsing("Advanced import options", |ui| {
-            ui.label("Source and usage terms are saved with training datasets.");
-            ui.horizontal(|ui| {
-                ui.label("Source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+            ui.label("Source and usage terms are saved with training datasets.");            ui.horizontal(|ui| {
+                ui.label("Source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
             });
             ui.horizontal(|ui| {
-                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
             });
             ui.separator();
             ui.label("Custom JSON field mapping (usually detected automatically):");
@@ -824,7 +820,7 @@ impl DragonApp {
             mapping_changed |= field(ui, "Message content", &mut self.sft_json_mapping.content);
             ui.label("Leave default fields unchanged for standard instruction/response or chat-message JSON.");
         });
-        if mapping_changed { self.sft_json_preview = None; self.sft_training_approved = false; }
+        if mapping_changed { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
         let preview_enabled = self.sft_json_preview_job.is_none() && self.sft_prepare_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty() && !self.sft_json_source.trim().is_empty()
             && !self.sft_json_license.trim().is_empty();
@@ -894,10 +890,24 @@ impl DragonApp {
             ui.label("Output folder (defaults to Dragon's local data directory):");
             ui.text_edit_singleline(&mut self.sft_output_dir);
         });
-        ui.checkbox(&mut self.sft_contains_private, "This file contains private or personal conversations");
-        if self.sft_contains_private {
+        let profile_contains_private = self.sft_json_preview.as_ref().is_some_and(|preview|
+            preview.personality_profiles.iter().any(|profile| profile.contains_private_data));
+        if profile_contains_private {
+            // Parser-derived privacy classification is authoritative; a UI checkbox
+            // must never downgrade an archive identified as private.
+            self.sft_contains_private = true;
+            ui.label("This character archive contains private conversation data. Explicit permission is required.");
             ui.checkbox(&mut self.sft_private_authorized, "I have permission to import and use this data for the selected purpose");
-        } else { self.sft_private_authorized = false; }
+        } else {
+            if ui.checkbox(&mut self.sft_contains_private, "This file contains private or personal conversations").changed() {
+                self.sft_private_authorized = false;
+                self.sft_training_approved = false;
+                self.sft_prepare_status = None;
+            }
+            if self.sft_contains_private {
+                ui.checkbox(&mut self.sft_private_authorized, "I have permission to import and use this data for the selected purpose");
+            } else { self.sft_private_authorized = false; }
+        }
         // Borrow the preview for rendering. Character archives can contain
         // thousands of full conversation turns; cloning the entire profile set
         // on every egui frame caused an immediate memory spike after preview.
@@ -932,7 +942,8 @@ impl DragonApp {
                 Err(error) => self.sft_prepare_status = Some(format!("Could not locate Dragon data directory: {error}")),
             }
         }
-        let can_prepare_sft = self.sft_prepare_job.is_none() && self.sft_job.is_none()
+        let can_prepare_sft = self.training_job.is_none() && self.dataset_job.is_none()
+            && self.sft_prepare_job.is_none() && self.sft_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty()
             && !self.sft_dataset_name.trim().is_empty()
             && !self.sft_language.trim().is_empty()
@@ -997,8 +1008,7 @@ impl DragonApp {
                         let count = runs.iter().filter(|run| run.status == "evaluated").count();
                         self.resumable_runs = runs;
                         self.resume_runs_status = format!("Found {count} evaluated starting model(s).");
-                    }
-                    Err(error) => self.sft_status = format!("Could not scan starting models: {error}"),
+                    }                    Err(error) => self.sft_status = format!("Could not scan starting models: {error}"),
                 },
                 Err(error) => self.sft_status = format!("Could not resolve Dragon data directory: {error}"),
             }
@@ -1051,7 +1061,8 @@ impl DragonApp {
         ui.horizontal_wrapped(|ui| {
             if self.sft_job.is_none() {
                 let valid_steps = self.sft_steps.trim().parse::<u64>().is_ok_and(|n| (1..=100_000).contains(&n));
-                start = ui.add_enabled(valid_steps && self.sft_prepare_job.is_none() && !self.sft_source_run.trim().is_empty()
+                start = ui.add_enabled(valid_steps && self.training_job.is_none() && self.dataset_job.is_none()
+                    && self.sft_prepare_job.is_none() && !self.sft_source_run.trim().is_empty()
                     && !self.sft_dataset_dir.trim().is_empty() && self.sft_training_approved, egui::Button::new("Start SFT (approved dataset)")).clicked();
             } else {
                 pause = ui.button("Pause SFT").clicked();
@@ -1193,12 +1204,16 @@ impl DragonApp {
             }
         }
         if let Some(path) = structured.first() {
+            if structured.len() > 1 {
+                let skipped = structured.iter().skip(1).map(|item| item.display().to_string()).collect::<Vec<_>>().join(", ");
+                self.sft_prepare_status = Some(format!("Loaded {}. Additional structured files were not imported: {}. Import them one at a time.", path.display(), skipped));
+            }
+            self.sft_private_authorized = false;
             self.sft_input_jsonl = path.display().to_string();
             if self.sft_json_source.trim().is_empty() {
                 self.sft_json_source = path.file_name().and_then(|n| n.to_str()).unwrap_or("User-provided dataset").to_owned();
             }
-            if self.sft_json_license.trim().is_empty() {
-                self.sft_json_license = "User-provided — verify usage rights before training".into();
+            if self.sft_json_license.trim().is_empty() {                self.sft_json_license = "User-provided — verify usage rights before training".into();
             }
             self.sft_json_preview = None;
             self.sft_training_approved = false;
@@ -1397,13 +1412,12 @@ impl DragonApp {
         ui.label("Leave unchecked if not applicable. If you identify private data, authorization is still required before training.");
         if self.dataset_contains_private {
             ui.checkbox(&mut self.dataset_private_authorized,
-                "I have explicit authorization to use this private data for model training");
-        } else {
+                "I have explicit authorization to use this private data for model training");        } else {
             self.dataset_private_authorized = false;
         }
 
-        let can_prepare = self.training_job.is_none()
-            && self.dataset_job.is_none()
+        let can_prepare = self.training_job.is_none() && self.sft_job.is_none()
+            && self.sft_prepare_job.is_none() && self.dataset_job.is_none()
             && !self.dataset_name.trim().is_empty()
             && !self.dataset_source_paths.trim().is_empty()
             && !self.dataset_output_dir.trim().is_empty()
@@ -1522,7 +1536,8 @@ impl DragonApp {
         ui.horizontal_wrapped(|ui| {
             if self.training_job.is_none() {
                 start_training = ui.add_enabled(
-                    steps.is_some() && dataset_ready && self.dataset_job.is_none() && !self.dataset_output_dir.trim().is_empty(),
+                    steps.is_some() && dataset_ready && self.dataset_job.is_none() && self.sft_job.is_none()
+                        && self.sft_prepare_job.is_none() && !self.dataset_output_dir.trim().is_empty(),
                     egui::Button::new("Start training (approved dataset)")
                 ).clicked();
             } else {
@@ -1597,8 +1612,7 @@ impl DragonApp {
                 Ok(paths) => {
                     self.training_candidate = None;
                     self.training_progress = None;
-                    self.training_validation_loss = None;
-                    self.training_test_loss = None;
+                    self.training_validation_loss = None;                    self.training_test_loss = None;
                     self.training_paused = false;
                     self.training_status = format!("Restoring saved run {}…", run_dir.display());
                     self.training_job = Some(TrainingJob::start(TrainingJobConfig {
@@ -1684,8 +1698,8 @@ impl DragonApp {
 
         ui.add_space(10.0);
         ui.heading("Privacy and data safety");
-        ui.label("• Dragon never reads conversation history for training.");
-        ui.label("• Private datasets require an explicit authorization acknowledgement.");
+        ui.label("• Conversation history is never used for training unless examples are explicitly reviewed and approved for supervised fine-tuning.");
+        ui.label("• Private datasets require an explicit authorization acknowledgement for each preparation run.");
         ui.label("• Raw datasets and prepared splits remain at the paths you choose; they are not uploaded.");
         ui.label("• Dataset provenance, source hashes, split hashes, and record counts are stored in dataset-manifest.json.");
         ui.label("• Tokenizer, token corpora, and checkpoints are stored under Dragon's local data directory, not in Git.");
@@ -1797,8 +1811,7 @@ impl eframe::App for DragonApp {
             ui.heading("Workspace");
             ui.separator();
             ui.selectable_value(&mut self.page, Page::Overview, "Home");
-            ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");
-            ui.selectable_value(&mut self.page, Page::Training, "Knowledge & Learning");
+            ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");            ui.selectable_value(&mut self.page, Page::Training, "Knowledge & Learning");
             ui.selectable_value(&mut self.page, Page::Models, "Models");
             ui.selectable_value(&mut self.page, Page::Health, "Activity & Health");
             ui.add_space(12.0);
@@ -1893,7 +1906,7 @@ impl eframe::App for DragonApp {
                     }
                     Page::Changelog => {
                         ui.heading("Dragon Changelog");
-                        ui.label("0.2.8 — Authenticated Peer Foundation");
+                        ui.label(format!("{} — Current Dragon build", env!("CARGO_PKG_VERSION")));
                         ui.label("• Added persistent per-installation Ed25519 signing identity.");
                         ui.label("• Added explicit fingerprint-confirmed peer approval and revocation primitives.");
                         ui.label("• Added signed challenge verification and trust-registry tests.");
@@ -1926,7 +1939,7 @@ impl eframe::App for DragonApp {
 
         egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("Dragon {} — Authenticated Peer Foundation", env!("CARGO_PKG_VERSION")));
+                ui.label(format!("Dragon {} — Local-first AI Assistant", env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("Local data • No cloud dependency");
                 });
