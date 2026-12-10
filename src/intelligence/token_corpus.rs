@@ -144,6 +144,31 @@ impl TokenCorpus {
         Ok(TokenBatch { inputs, targets, batch_size, sequence_length })
     }
 
+    /// Validate every token ID against a tokenizer vocabulary without loading
+    /// the corpus into memory.
+    pub fn validate_vocabulary(&self, vocabulary_size: usize) -> Result<(), TokenCorpusError> {
+        if vocabulary_size == 0 {
+            return Err(TokenCorpusError::InvalidFormat("tokenizer vocabulary is empty"));
+        }
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(HEADER_BYTES))?;
+        let mut remaining = self.token_count;
+        let mut bytes = [0_u8; 64 * 1024];
+        while remaining > 0 {
+            let count = remaining.min((bytes.len() / 4) as u64) as usize;
+            let byte_count = count * 4;
+            file.read_exact(&mut bytes[..byte_count])?;
+            for chunk in bytes[..byte_count].chunks_exact(4) {
+                let token = u32::from_le_bytes(chunk.try_into().expect("four-byte token"));
+                if token as u64 >= vocabulary_size as u64 {
+                    return Err(TokenCorpusError::InvalidFormat("token ID exceeds tokenizer vocabulary"));
+                }
+            }
+            remaining -= count as u64;
+        }
+        Ok(())
+    }
+
     /// Stream the complete file through SHA-256 without loading it into memory.
     pub fn sha256(&self) -> Result<String, TokenCorpusError> {
         let mut file = File::open(&self.path)?;
@@ -216,6 +241,18 @@ mod tests {
         let corpus = TokenCorpus::open(&path).unwrap();
         assert_eq!(corpus.read_all(257).unwrap(), expected);
         assert!(corpus.read_all(256).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+
+    #[test]
+    fn validates_token_ids_against_tokenizer_vocabulary() {
+        let path = temp_path("vocabulary");
+        write_token_corpus(&path, [0_u32, 1, 2, 3]).unwrap();
+        let corpus = TokenCorpus::open(&path).unwrap();
+        assert!(corpus.validate_vocabulary(4).is_ok());
+        assert!(corpus.validate_vocabulary(3).is_err());
+        assert!(corpus.validate_vocabulary(0).is_err());
         std::fs::remove_file(path).unwrap();
     }
 
