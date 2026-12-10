@@ -82,6 +82,21 @@ fn can_add_personality_profile(contains_private: bool, private_authorized: bool)
     !contains_private || private_authorized
 }
 
+/// Run untrusted document parsing away from the UI thread with a larger stack.
+/// A parser panic is converted into an import error instead of taking down Dragon.
+fn preview_json_dataset_safely(
+    path: std::path::PathBuf,
+    mapping: &JsonFieldMapping,
+    source: &str,
+    license: &str,
+) -> Result<JsonDatasetPreview, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        preview_json_dataset(path, mapping, source, license)
+    }))
+    .map_err(|_| "Document parser encountered an unexpected panic; Dragon kept running. Check the source file and application logs.".to_owned())?
+    .map_err(|error| error.to_string())
+}
+
 impl DragonApp {
     pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
         database: Database, settings: Settings, peer_security: PeerSecurity, assistant: Assistant,
@@ -726,8 +741,8 @@ impl DragonApp {
             let source = self.sft_json_source.clone();
             let license = self.sft_json_license.clone();
             let (sender, receiver) = std::sync::mpsc::channel();
-            let spawned = std::thread::Builder::new().name("dragon-json-preview".into()).spawn(move || {
-                let result = preview_json_dataset(path, &mapping, &source, &license).map_err(|e| e.to_string());
+            let spawned = std::thread::Builder::new().name("dragon-json-preview".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+                let result = preview_json_dataset_safely(path, &mapping, &source, &license);
                 let _ = sender.send(result);
             });
             match spawned {
@@ -858,11 +873,15 @@ impl DragonApp {
             let contains_private = self.sft_contains_private;
             let private_authorized = self.sft_private_authorized;
             let (sender, receiver) = std::sync::mpsc::channel();
-            let spawned = std::thread::Builder::new().name("dragon-sft-dataset-prepare".into()).spawn(move || {
-                let message = match crate::intelligence::json_dataset::prepare_json_instruction_dataset(
-                    &input_path, &output_dir, &dataset_name, &language, &source, &license,
-                    contains_private, private_authorized, &mapping,
-                ) {
+            let spawned = std::thread::Builder::new().name("dragon-sft-dataset-prepare".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+                let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::intelligence::json_dataset::prepare_json_instruction_dataset(
+                        &input_path, &output_dir, &dataset_name, &language, &source, &license,
+                        contains_private, private_authorized, &mapping,
+                    )
+                })).map_err(|_| "document preparation encountered an unexpected panic".to_owned())
+                    .and_then(|result| result);
+                let message = match prepared {
                     Ok(summary) => format!("Prepared {} examples (train {}, validation {}, test {}). Manifest: {}",
                         summary.records_total, summary.records_train, summary.records_validation,
                         summary.records_test, summary.manifest_path.display()),
@@ -1122,8 +1141,8 @@ impl DragonApp {
                 let source = self.sft_json_source.clone();
                 let license = self.sft_json_license.clone();
                 let (sender, receiver) = std::sync::mpsc::channel();
-                let spawned = std::thread::Builder::new().name("dragon-drop-json-preview".into()).spawn(move || {
-                    let result = preview_json_dataset(input, &mapping, &source, &license).map_err(|error| error.to_string());
+                let spawned = std::thread::Builder::new().name("dragon-drop-json-preview".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+                    let result = preview_json_dataset_safely(input, &mapping, &source, &license);
                     let _ = sender.send(result);
                 });
                 match spawned {
