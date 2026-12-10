@@ -192,6 +192,176 @@ pub fn verify_prepared_conversations(output_dir: impl AsRef<Path>) -> Result<Dat
     Ok(manifest)
 }
 
+
+/// Overall fitness state for a prepared conversation dataset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatasetReadinessStatus { Ready, Warnings, Blocked }
+
+/// Actionable readiness report. This validates structure and trainer compatibility;
+/// it does not judge factual accuracy, safety, style, or legal permission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetReadiness {
+    pub status: DatasetReadinessStatus,
+    pub train_records: u64,
+    pub validation_records: u64,
+    pub test_records: u64,
+    pub train_tokens: u64,
+    pub validation_tokens: u64,
+    pub test_tokens: u64,
+    pub tokenizer_vocabulary_size: usize,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    pub checks_passed: Vec<String>,
+}
+
+impl DatasetReadiness {
+    pub fn is_trainable(&self) -> bool {
+        self.status != DatasetReadinessStatus::Blocked
+    }
+}
+
+/// Assess a prepared conversation dataset against the native trainer's current
+/// default sequence length and minimum split requirements. No files are changed.
+pub fn assess_prepared_conversations(
+    output_dir: impl AsRef<Path>,
+) -> Result<DatasetReadiness, PreparationError> {
+    const MIN_TRAIN_RECORDS: u64 = 10;
+    const MIN_HELD_OUT_RECORDS: u64 = 2;
+    const MIN_TOKENS_PER_SPLIT: u64 = 129; // one complete 128-token next-token batch
+    const MAX_TOKENIZER_BYTES: u64 = 4 * 1024 * 1024;
+    const DEFAULT_SEQUENCE_LENGTH: usize = 128;
+
+    let root = output_dir.as_ref();
+    let manifest = verify_prepared_conversations(root)?;
+    let mut blockers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut checks_passed = Vec::new();
+
+    let required = ["tokenizer.json", "train.tokens", "validation.tokens", "test.tokens", "approved-conversations.jsonl"];
+    for name in required {
+        if !manifest.artifacts.iter().any(|artifact| artifact.path == name) {
+            blockers.push(format!("Manifest is missing an integrity record for {name}. Re-prepare the dataset."));
+        }
+    }
+    if !blockers.is_empty() {
+        return Ok(DatasetReadiness {
+            status: DatasetReadinessStatus::Blocked,
+            train_records: manifest.train_records,
+            validation_records: manifest.validation_records,
+            test_records: manifest.test_records,
+            train_tokens: 0, validation_tokens: 0, test_tokens: 0,
+            tokenizer_vocabulary_size: 0, blockers, warnings, checks_passed,
+        });
+    }
+    checks_passed.push("All required artifacts exist and match their manifest SHA-256 hashes and byte sizes.".into());
+
+    let tokenizer_path = root.join("tokenizer.json");
+    let tokenizer_metadata = fs::metadata(&tokenizer_path)?;
+    if tokenizer_metadata.len() == 0 || tokenizer_metadata.len() > MAX_TOKENIZER_BYTES {
+        blockers.push("Tokenizer file is empty or exceeds the 4 MiB safety limit.".into());
+    }
+    let tokenizer: Option<Tokenizer> = if blockers.is_empty() {
+        let bytes = fs::read(&tokenizer_path)?;
+        match serde_json::from_slice::<Tokenizer>(&bytes) {
+            Ok(value) => match value.validate() {
+                Ok(()) => Some(value),
+                Err(error) => { blockers.push(format!("Tokenizer validation failed: {error}")); None }
+            },
+            Err(error) => { blockers.push(format!("Tokenizer JSON is invalid: {error}")); None }
+        }
+    } else { None };
+    let vocabulary_size = tokenizer.as_ref().map(Tokenizer::vocabulary_size).unwrap_or(0);
+    if tokenizer.is_some() {
+        checks_passed.push("Tokenizer JSON parses and passes internal validation.".into());
+    }
+
+    let mut token_counts = [0_u64; 3];
+    for (index, name) in ["train.tokens", "validation.tokens", "test.tokens"].iter().enumerate() {
+        match super::token_corpus::TokenCorpus::open(root.join(name)) {
+            Ok(corpus) => {
+                token_counts[index] = corpus.token_count();
+                if corpus.token_count() <= DEFAULT_SEQUENCE_LENGTH as u64 {
+                    blockers.push(format!("{name} has {} tokens; at least {} are required for one complete 128-token training batch.", corpus.token_count(), MIN_TOKENS_PER_SPLIT));
+                } else if corpus.batch_at(0, 1, DEFAULT_SEQUENCE_LENGTH).is_err() {
+                    blockers.push(format!("{name} cannot supply a complete default 128-token batch."));
+                }
+            }
+            Err(error) => blockers.push(format!("{name} is not a valid token corpus: {error}")),
+        }
+    }
+    if token_counts.iter().all(|count| *count >= MIN_TOKENS_PER_SPLIT) {
+        checks_passed.push("All three splits can supply at least one complete default 128-token batch.".into());
+    }
+
+    for (name, count, minimum) in [
+        ("training", manifest.train_records, MIN_TRAIN_RECORDS),
+        ("validation", manifest.validation_records, MIN_HELD_OUT_RECORDS),
+        ("test", manifest.test_records, MIN_HELD_OUT_RECORDS),
+    ] {
+        if count < minimum {
+            blockers.push(format!("{name} split has {count} records; at least {minimum} are required by the readiness policy."));
+        }
+    }
+    if manifest.train_records >= MIN_TRAIN_RECORDS
+        && manifest.validation_records >= MIN_HELD_OUT_RECORDS
+        && manifest.test_records >= MIN_HELD_OUT_RECORDS
+    {
+        checks_passed.push("Train, validation, and test record counts meet the minimum readiness policy.".into());
+    }
+
+    let approved_path = root.join("approved-conversations.jsonl");
+    match super::dataset::read_approved_conversations(&approved_path) {
+        Ok(examples) => {
+            let approved_count = examples.len() as u64;
+            let source_count = manifest.sources.iter().map(|source| source.records).sum::<u64>();
+            if approved_count != manifest.train_records + manifest.validation_records + manifest.test_records
+                || source_count != approved_count
+            {
+                blockers.push("Approved conversation count, source provenance counts, and manifest split totals do not agree. Re-prepare the dataset.".into());
+            } else {
+                checks_passed.push("Approved examples and source provenance counts match the manifest split totals.".into());
+            }
+            if examples.is_empty() {
+                blockers.push("No approved conversation examples were preserved.".into());
+            }
+        }
+        Err(error) => blockers.push(format!("Approved conversation archive failed validation: {error}")),
+    }
+
+    let total_records = manifest.train_records + manifest.validation_records + manifest.test_records;
+    if total_records < 100 {
+        warnings.push("Small dataset: fewer than 100 unique approved conversations may produce weak or unstable training.".into());
+    }
+    if manifest.validation_records < 10 || manifest.test_records < 10 {
+        warnings.push("Held-out evaluation splits are small; validation/test metrics may be noisy.".into());
+    }
+    if vocabulary_size > 0 && token_counts.iter().all(|count| *count >= MIN_TOKENS_PER_SPLIT) {
+        // Token IDs are produced by this tokenizer during preparation. A
+        // manifest hash check binds those corpora to the recorded preparation.
+        checks_passed.push(format!("Tokenizer vocabulary is valid ({vocabulary_size} entries) and prepared token corpora are integrity-verified."));
+    }
+
+    let status = if !blockers.is_empty() {
+        DatasetReadinessStatus::Blocked
+    } else if !warnings.is_empty() {
+        DatasetReadinessStatus::Warnings
+    } else {
+        DatasetReadinessStatus::Ready
+    };
+    Ok(DatasetReadiness {
+        status,
+        train_records: manifest.train_records,
+        validation_records: manifest.validation_records,
+        test_records: manifest.test_records,
+        train_tokens: token_counts[0],
+        validation_tokens: token_counts[1],
+        test_tokens: token_counts[2],
+        tokenizer_vocabulary_size: vocabulary_size,
+        blockers, warnings, checks_passed,
+    })
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PreparationError> {
     use std::io::Write;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -255,6 +425,43 @@ mod tests {
         assert!(corpus.token_count() > 0);
         let _ = fs::remove_dir_all(root);
         chosen.clear();
+    }
+
+
+    #[test]
+    fn readiness_blocks_missing_held_out_splits_and_reports_small_corpus_warnings() {
+        let root = std::env::temp_dir().join(format!("dragon-readiness-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let sources = (0..500).map(|i| example(&format!("e{i}"), &format!("source{i}"), true)).collect::<Vec<_>>();
+        let train_source = sources.iter().find(|e| split_for_source(&e.source_id, 19) == DatasetSplit::Train).unwrap().source_id.clone();
+        let chosen = vec![example("approved", &train_source, true)];
+        prepare_approved_conversations(&chosen, &DatasetPreparationConfig {
+            output_dir: root.clone(), split_seed: 19, vocabulary_size: 256,
+            minimum_pair_frequency: 2, language: "en".into(), license: "user-approved".into(),
+        }).unwrap();
+        let report = assess_prepared_conversations(&root).unwrap();
+        assert_eq!(report.status, DatasetReadinessStatus::Blocked);
+        assert!(!report.blockers.is_empty());
+        assert!(!report.is_trainable());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn readiness_detects_missing_required_artifact_integrity_record() {
+        let root = std::env::temp_dir().join(format!("dragon-readiness-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let source = (0..500).map(|i| example(&format!("e{i}"), &format!("source{i}"), true)).collect::<Vec<_>>();
+        let train_source = source.iter().find(|e| split_for_source(&e.source_id, 19) == DatasetSplit::Train).unwrap().source_id.clone();
+        prepare_approved_conversations(&[example("approved", &train_source, true)], &DatasetPreparationConfig {
+            output_dir: root.clone(), split_seed: 19, vocabulary_size: 256,
+            minimum_pair_frequency: 2, language: "en".into(), license: "user-approved".into(),
+        }).unwrap();
+        let manifest_path = root.join("dataset-manifest.json");
+        let mut manifest: DatasetManifest = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.artifacts.retain(|artifact| artifact.path != "approved-conversations.jsonl");
+        write_atomic(&manifest_path, &serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        assert!(assess_prepared_conversations(&root).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
