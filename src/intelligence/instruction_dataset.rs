@@ -6,7 +6,7 @@
 use super::artifact_io::sha256_bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs, io::Write, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
 const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 256 * 1024;
@@ -231,6 +231,23 @@ pub fn assess_instruction_dataset(
     })
 }
 
+/// Read a single JSONL record with a hard allocation ceiling.
+fn read_bounded_line<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> Result<bool, String> {
+    line.clear();
+    loop {
+        let available = reader.fill_buf().map_err(|error| error.to_string())?;
+        if available.is_empty() { return Ok(!line.is_empty()); }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let count = newline.map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(count) > MAX_RECORD_BYTES {
+            return Err(format!("instruction record exceeds the {MAX_RECORD_BYTES}-byte limit"));
+        }
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if newline.is_some() { return Ok(true); }
+    }
+}
+
 pub fn prepare_instruction_dataset(
     request: &InstructionDatasetRequest,
 ) -> Result<InstructionDatasetSummary, String> {
@@ -241,29 +258,33 @@ pub fn prepare_instruction_dataset(
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_INPUT_BYTES {
         return Err(format!("instruction JSONL must be a non-empty regular file no larger than {MAX_INPUT_BYTES} bytes"));
     }
-    let input = fs::read(&request.input_jsonl).map_err(|e| e.to_string())?;
-    let input_text = std::str::from_utf8(&input).map_err(|e| format!("instruction JSONL is not UTF-8: {e}"))?;
+    let file = fs::File::open(&request.input_jsonl).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut input_hasher = Sha256::new();
     let mut examples = Vec::new();
     let mut sources = HashSet::new();
     let mut unique_pairs = HashSet::new();
-    for (index, line) in input_text.lines().enumerate() {
-        if line.trim().is_empty() { continue; }
-        if line.len() > MAX_RECORD_BYTES {
-            return Err(format!("instruction record {} exceeds the {MAX_RECORD_BYTES}-byte limit", index + 1));
-        }
+    let mut line_number = 0usize;
+    while read_bounded_line(&mut reader, &mut line)? {
+        line_number += 1;
+        input_hasher.update(&line);
+        let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+        let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+        if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
         if examples.len() >= MAX_RECORDS {
             return Err(format!("instruction dataset exceeds the {MAX_RECORDS}-record limit"));
         }
-        let example: InstructionExample = serde_json::from_str(line)
-            .map_err(|e| format!("invalid instruction record {}: {e}", index + 1))?;
+        let example: InstructionExample = serde_json::from_slice(trimmed)
+            .map_err(|e| format!("invalid instruction record {line_number}: {e}"))?;
         if example.instruction.trim().is_empty() || example.response.trim().is_empty()
             || example.source_id.trim().is_empty() || example.source.trim().is_empty()
             || example.license.trim().is_empty()
         {
-            return Err(format!("instruction record {} is missing instruction, response, source_id, source, or license", index + 1));
+            return Err(format!("instruction record {line_number} is missing instruction, response, source_id, source, or license"));
         }
         if example.contains_private_data && !request.private_data_authorized {
-            return Err(format!("record {} contains private data but explicit authorization was not provided", index + 1));
+            return Err(format!("record {line_number} contains private data but explicit authorization was not provided"));
         }
         let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
         let pair_hash = sha256_bytes(pair.as_bytes());
@@ -277,7 +298,6 @@ pub fn prepare_instruction_dataset(
     if sources.len() < 3 {
         return Err("source-isolated train/validation/test splits require at least 3 distinct source_id values".into());
     }
-
     let mut train = Vec::new();
     let mut validation = Vec::new();
     let mut test = Vec::new();
@@ -287,10 +307,8 @@ pub fn prepare_instruction_dataset(
         destination.push(serde_json::to_string(example).map_err(|e| e.to_string())?);
     }
     if train.is_empty() || validation.is_empty() || test.is_empty() {
-        return Err(format!(
-            "deterministic source split produced train={}, validation={}, test={}; provide more diverse source_id values",
-            train.len(), validation.len(), test.len()
-        ));
+        return Err(format!("deterministic source split produced train={}, validation={}, test={}; provide more diverse source_id values",
+            train.len(), validation.len(), test.len()));
     }
     let train_bytes = jsonl_bytes(&train);
     let validation_bytes = jsonl_bytes(&validation);
@@ -301,7 +319,7 @@ pub fn prepare_instruction_dataset(
         dataset_name: request.dataset_name.trim().to_owned(),
         language: request.language.trim().to_owned(),
         created_unix_seconds: now,
-        input_sha256: sha256_bytes(&input),
+        input_sha256: hex::encode(input_hasher.finalize()),
         train_sha256: sha256_bytes(&train_bytes),
         validation_sha256: sha256_bytes(&validation_bytes),
         test_sha256: sha256_bytes(&test_bytes),
@@ -422,6 +440,22 @@ mod tests {
 
 
     #[test]
+        #[test]
+    fn rejects_instruction_jsonl_records_over_the_streaming_limit() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("oversized.jsonl");
+        let mut file = fs::File::create(&input).unwrap();
+        file.write_all(format!("{{\"instruction\":\"{}\"}}", "x".repeat(MAX_RECORD_BYTES)).as_bytes()).unwrap();
+        let request = InstructionDatasetRequest {
+            input_jsonl: input, output_dir: root.join("out"),
+            dataset_name: "oversized".into(), language: "en".into(),
+            private_data_authorized: false,
+        };
+        assert!(prepare_instruction_dataset(&request).unwrap_err().contains("record exceeds"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn readiness_accepts_valid_splits_and_detects_tampering() {
         let root = temp_dir();
         fs::create_dir_all(&root).unwrap();
