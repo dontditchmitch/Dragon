@@ -5,6 +5,9 @@
 - Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
 
 ## Unreleased
+- Reworked the Assistant into a conversation-first workspace with a compact personality/import sidebar, model readiness, a centered message history, a persistent composer, Enter-to-send and Shift+Enter newline behavior, and a fresh-chat action that preserves existing conversation history.
+- Moved personality learning review into a secondary expandable area so everyday chat remains the primary interaction; kept explicit approval and the no-automatic-weight-training safeguard.
+
 - Fix recovery discovery for newly trained 96-wide, 3-layer native models while retaining compatibility with legacy 64-wide checkpoints; add architecture-compatibility regression coverage.
 - Require fresh private-data authorization when the selected character file, source/license metadata, or JSON field mapping changes.
 - Treat parser-detected private character archives as authoritative; the UI can no longer uncheck privacy classification to bypass authorization.
