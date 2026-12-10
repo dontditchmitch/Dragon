@@ -1,4 +1,5 @@
 ## Unreleased — Dragon 0.4.1
+- Fix the stale Home-page “Add knowledge” shortcut after Training navigation moved into Model Workshop; run 48639225654 caught the removed `Page::Training` variant on both Windows and Ubuntu. Exact-head CI for the correction is pending.
 - Split the unified Model Workshop into distinct Data, Training, and Model tabs; moved the former combined Data/Training view into separate focused page methods. Full UI audit and service/presentation separation remain outstanding.
 - Consolidate Training/Knowledge and Models navigation into a single Model Workshop with Data & Training and Model tabs; deeper page separation and the full UI functional audit remain in progress.
 - Verify the corrected instruction split-writer implementation with passing Windows and Ubuntu Rust checks/tests and signed release tooling (run 48637895171 on commit d90f00a). This evidence predates the subsequent Model Workshop UI change, which still requires fresh CI.
