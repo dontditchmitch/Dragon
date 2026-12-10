@@ -1109,12 +1109,12 @@ mod tests {
         assert!(records.iter().any(|record| record["source_id"].as_str().unwrap().contains("imported-1")));
 
         // A failed re-export must not truncate a previously valid dataset.
-        std::fs::write(&export_path, "previous-valid-export\\n").unwrap();
+        std::fs::write(&export_path, "previous-valid-export\n").unwrap();
         for index in 0..assistant.personality_profiles()[0].conversation_examples.len() {
             assistant.set_personality_example_training_approval(index, false).unwrap();
         }
         assert!(assistant.export_approved_personality_examples(&export_path).is_err());
-        assert_eq!(std::fs::read_to_string(&export_path).unwrap(), "previous-valid-export\\n");
+        assert_eq!(std::fs::read_to_string(&export_path).unwrap(), "previous-valid-export\n");
 
         assert!(assistant.add_response_correction(" ", "answer").is_err());
         assert!(assistant.add_response_correction("question", " ").is_err());
