@@ -123,7 +123,7 @@ pub fn assess_instruction_dataset(
     ];
 
     for (index, (name, expected_hash, expected_records)) in split_specs.iter().enumerate() {
-        let path = root.join(name);
+        let path = root.join(*name);
         let metadata = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_SPLIT_BYTES {
             blockers.push(format!("{name} must be a non-empty regular file no larger than 32 MiB."));
@@ -174,7 +174,7 @@ pub fn assess_instruction_dataset(
             split_count += 1;
         }
         observed_counts[index] = split_count;
-        if split_count != **expected_records {
+        if split_count != *expected_records {
             blockers.push(format!("{name} contains {split_count} records, but the manifest declares {expected_records}."));
         }
     }
