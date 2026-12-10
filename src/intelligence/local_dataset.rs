@@ -178,16 +178,20 @@ pub fn prepare_dataset(request: &DatasetPrepareRequest) -> Result<DatasetPrepare
         if extension == "csv" || extension == "tsv" {
             let delimiter = if extension == "tsv" { b'\\t' } else { b',' };
             let reader = BufReader::new(File::open(path)?);
-            let mut rows = parse_delimited_rows(reader, delimiter, path)?;
-            let header = if rows.is_empty() { Vec::new() } else { rows.remove(0) };
-            for row in rows {
-                let record = if header.len() == row.len() && !header.is_empty() {
-                    header.iter().zip(row.iter()).map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join(" | ")
+            let mut header: Option<Vec<String>> = None;
+            visit_delimited_rows(reader, delimiter, path, |row| {
+                if header.is_none() {
+                    header = Some(row);
+                    return Ok(());
+                }
+                let columns = header.as_deref().unwrap_or_default();
+                let record = if columns.len() == row.len() && !columns.is_empty() {
+                    columns.iter().zip(row.iter()).map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join(" | ")
                 } else {
                     row.join(" | ")
                 };
-                add_record(record)?;
-            }
+                add_record(record)
+            })?;
         } else {
             let reader = BufReader::new(File::open(path)?);
             for line in reader.lines() {
@@ -321,12 +325,16 @@ pub fn evaluate_prepared_dataset(output_dir: impl AsRef<Path>) -> Result<Dataset
 
 /// Parse RFC-4180-style delimited rows without loading the whole source file.
 /// Quoted fields may contain delimiters, escaped quotes, and line breaks.
-fn parse_delimited_rows<R: BufRead>(
+fn visit_delimited_rows<R, F>(
     mut reader: R,
     delimiter: u8,
     path: &Path,
-) -> Result<Vec<Vec<String>>, DatasetError> {
-    let mut rows = Vec::new();
+    mut on_row: F,
+) -> Result<(), DatasetError>
+where
+    R: BufRead,
+    F: FnMut(Vec<String>) -> Result<(), DatasetError>,
+{
     let mut row = Vec::new();
     let mut field = Vec::new();
     let mut in_quotes = false;
@@ -342,7 +350,7 @@ fn parse_delimited_rows<R: BufRead>(
             if !field.is_empty() || !row.is_empty() || quote_closed {
                 row.push(String::from_utf8(std::mem::take(&mut field))
                     .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
-                rows.push(std::mem::take(&mut row));
+                on_row(std::mem::take(&mut row))?;
             }
             break;
         }
@@ -353,10 +361,9 @@ fn parse_delimited_rows<R: BufRead>(
         }
         if in_quotes {
             if b == b'"' {
-                let mut next = [0u8; 1];
-                let peeked = reader.fill_buf()?.first().copied();
-                if peeked == Some(b'"') {
-                    reader.read_exact(&mut next)?;
+                if reader.fill_buf()?.first().copied() == Some(b'"') {
+                    let mut escaped = [0u8; 1];
+                    reader.read_exact(&mut escaped)?;
                     record_bytes = record_bytes.saturating_add(1);
                     field.push(b'"');
                 } else {
@@ -374,12 +381,16 @@ fn parse_delimited_rows<R: BufRead>(
                     .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
                 quote_closed = false;
                 record_bytes = 0;
-            } else if b == b'\n' || b == b'\r' {
+            } else if b == b'\\n' || b == b'\\r' {
                 row.push(String::from_utf8(std::mem::take(&mut field))
                     .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
-                rows.push(std::mem::take(&mut row));
+                on_row(std::mem::take(&mut row))?;
                 quote_closed = false;
                 record_bytes = 0;
+                if b == b'\\r' && reader.fill_buf()?.first().copied() == Some(b'\\n') {
+                    let mut lf = [0u8; 1];
+                    reader.read_exact(&mut lf)?;
+                }
             } else {
                 return Err(DatasetError::InvalidMetadata("unexpected character after closing CSV/TSV quote"));
             }
@@ -389,16 +400,20 @@ fn parse_delimited_rows<R: BufRead>(
             row.push(String::from_utf8(std::mem::take(&mut field))
                 .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
             record_bytes = 0;
-        } else if b == b'\n' || b == b'\r' {
+        } else if b == b'\\n' || b == b'\\r' {
             row.push(String::from_utf8(std::mem::take(&mut field))
                 .map_err(|_| DatasetError::InvalidMetadata("CSV/TSV must contain valid UTF-8"))?);
-            rows.push(std::mem::take(&mut row));
+            on_row(std::mem::take(&mut row))?;
             record_bytes = 0;
+            if b == b'\\r' && reader.fill_buf()?.first().copied() == Some(b'\\n') {
+                let mut lf = [0u8; 1];
+                reader.read_exact(&mut lf)?;
+            }
         } else {
             field.push(b);
         }
     }
-    Ok(rows)
+    Ok(())
 }
 
 fn validate_request(request: &DatasetPrepareRequest) -> Result<(), DatasetError> {
@@ -471,7 +486,8 @@ mod tests {
     #[test]
     fn parses_csv_quotes_escaped_quotes_and_embedded_newlines() {
         let input = "name,description\\r\\nDragon,\\"large, flying creature\\"\\r\\nQuote,\\"said \\"\\"hello\\"\\"\\r\\nnext line\\"\\r\\n";
-        let rows = parse_delimited_rows(BufReader::new(input.as_bytes()), b',', Path::new("test.csv")).unwrap();
+        let mut rows = Vec::new();
+        visit_delimited_rows(BufReader::new(input.as_bytes()), b',', Path::new("test.csv"), |row| { rows.push(row); Ok(()) }).unwrap();
         assert_eq!(rows[0], vec!["name", "description"]);
         assert_eq!(rows[1], vec!["Dragon", "large, flying creature"]);
         assert_eq!(rows[2], vec!["Quote", "said \\"hello\\"\\r\\nnext line"]);
@@ -480,14 +496,15 @@ mod tests {
     #[test]
     fn parses_tsv_using_tabs_as_delimiters() {
         let input = "role\\tcontent\\nuser\\thello\\nassistant\\thi\\n";
-        let rows = parse_delimited_rows(BufReader::new(input.as_bytes()), b'\\t', Path::new("test.tsv")).unwrap();
+        let mut rows = Vec::new();
+        visit_delimited_rows(BufReader::new(input.as_bytes()), b'\\t', Path::new("test.tsv"), |row| { rows.push(row); Ok(()) }).unwrap();
         assert_eq!(rows, vec![vec!["role", "content"], vec!["user", "hello"], vec!["assistant", "hi"]]);
     }
 
     #[test]
     fn rejects_unterminated_delimited_quote() {
         let input = "name,content\\nuser,\\"unfinished";
-        assert!(parse_delimited_rows(BufReader::new(input.as_bytes()), b',', Path::new("bad.csv")).is_err());
+        assert!(visit_delimited_rows(BufReader::new(input.as_bytes()), b',', Path::new("bad.csv"), |_| Ok(())).is_err());
     }
 
     #[test]
