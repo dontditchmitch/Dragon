@@ -1,3 +1,9 @@
+## [0.4.0]
+- First native local-first Dragon assistant release line: desktop application, local conversation and memory storage, model management, and modular assistant workflows.
+- Added native CPU Transformer pretraining and supervised instruction fine-tuning foundations, including tokenizer/data preparation, checkpointing, evaluation, and explicit model promotion/rollback.
+- Added JSON/JSONL character and conversation import, personality/lore organization, resumable conversation continuity, and guided knowledge/training preparation.
+- Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
+
 ## Unreleased
 - Detect installed and currently available system RAM on Windows, Linux, and macOS; refresh available memory while the Training screen is open.
 - Derive a conservative training budget from 70% of currently available RAM, recommend Low Memory/Balanced/High Capacity accordingly, and reject pretraining or SFT runs whose estimated peak memory exceeds that budget. Unknown memory detection falls back to a conservative 512 MiB budget.
