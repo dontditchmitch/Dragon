@@ -72,7 +72,7 @@ impl std::fmt::Display for JsonImportError {
             Self::Io(e) => write!(f, "JSON dataset I/O error: {e}"),
             Self::Json(e) => write!(f, "JSON dataset parse error: {e}"),
             Self::Invalid(e) => write!(f, "invalid JSON dataset: {e}"),
-            Self::TooLarge => write!(f, "JSON dataset exceeds the 32 MiB safety limit"),
+            Self::TooLarge => write!(f, "source exceeds the safety limit for its detected format"),
         }
     }
 }
@@ -410,7 +410,7 @@ fn preview_jsonl_streaming(
             Ok(mut parsed) => records.append(&mut parsed),
             Err(error) => warnings.push(format!("line {line_no}: {error}")),
         }
-        if line_no > MAX_JSON_RECORDS || records.len() > MAX_JSON_RECORDS {
+        if records.len() > MAX_JSON_RECORDS {
             return Err(JsonImportError::Invalid("JSONL record count exceeds 100,000".into()));
         }
     }
