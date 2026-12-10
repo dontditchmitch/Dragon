@@ -1,4 +1,10 @@
 ## Unreleased
+- Simplified Knowledge & Learning into a guided import flow: plain-language format detection, personality/conversation/knowledge classification, and a clear separation between importing character data and training model weights.
+- Added sensible source, usage-terms, dataset-name, and local output-folder defaults so ordinary imports require fewer manual fields.
+- Moved custom JSON field mapping and provenance editing into collapsed advanced options; retained explicit authorization for private/personal data.
+- Kept training preparation and model changes behind separate review and approval steps.
+
+## Unreleased
 - Redesigned the primary workspace navigation around Home, Assistant, Knowledge & Learning, Models, and Activity & Health.
 - Moved secondary and incomplete capabilities into a collapsed Advanced section to reduce first-run complexity.
 - Added Home actions for starting a conversation and adding knowledge, plus a concise model/memory/system status summary.
