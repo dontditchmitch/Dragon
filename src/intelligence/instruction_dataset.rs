@@ -62,6 +62,173 @@ pub struct InstructionDatasetSummary {
     pub distinct_sources: usize,
 }
 
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionReadinessStatus { Ready, Warnings, Blocked }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionDatasetReadiness {
+    pub status: InstructionReadinessStatus,
+    pub records_total: usize,
+    pub records_train: usize,
+    pub records_validation: usize,
+    pub records_test: usize,
+    pub distinct_sources: usize,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    pub checks_passed: Vec<String>,
+}
+
+impl InstructionDatasetReadiness {
+    pub fn is_trainable(&self) -> bool {
+        self.status != InstructionReadinessStatus::Blocked
+    }
+}
+
+/// Verify an instruction dataset before the UI offers explicit SFT approval.
+/// This checks dataset integrity and split quality; the SFT worker separately
+/// checks compatibility with the selected evaluated starting model/tokenizer.
+pub fn assess_instruction_dataset(
+    output_dir: impl AsRef<Path>,
+) -> Result<InstructionDatasetReadiness, String> {
+    const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_SPLIT_BYTES: u64 = 32 * 1024 * 1024;
+    const MIN_TRAIN: usize = 10;
+    const MIN_HELD_OUT: usize = 2;
+
+    let root = output_dir.as_ref();
+    let manifest_path = root.join("instruction-manifest.json");
+    let manifest_meta = fs::metadata(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    if !manifest_meta.is_file() || manifest_meta.len() == 0 || manifest_meta.len() > MAX_MANIFEST_BYTES {
+        return Err("instruction manifest must be a non-empty regular file no larger than 4 MiB".into());
+    }
+    let manifest_bytes = fs::read(&manifest_path).map_err(|e| e.to_string())?;
+    let manifest: InstructionDatasetManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("instruction manifest JSON is invalid: {e}"))?;
+    if manifest.format_version != 1 {
+        return Err(format!("unsupported instruction manifest version {}", manifest.format_version));
+    }
+
+    let mut blockers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut checks_passed = Vec::new();
+    let mut observed_counts = [0_usize; 3];
+    let mut source_splits = std::collections::HashMap::<String, usize>::new();
+    let mut pair_hashes = HashSet::new();
+    let split_specs = [
+        ("train.jsonl", &manifest.train_sha256, manifest.records_train),
+        ("validation.jsonl", &manifest.validation_sha256, manifest.records_validation),
+        ("test.jsonl", &manifest.test_sha256, manifest.records_test),
+    ];
+
+    for (index, (name, expected_hash, expected_records)) in split_specs.iter().enumerate() {
+        let path = root.join(name);
+        let metadata = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_SPLIT_BYTES {
+            blockers.push(format!("{name} must be a non-empty regular file no larger than 32 MiB."));
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if hex::encode(Sha256::digest(&bytes)) != **expected_hash {
+            blockers.push(format!("{name} SHA-256 does not match the instruction manifest."));
+            continue;
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|e| format!("{name} is not valid UTF-8: {e}"))?;
+        let mut split_count = 0_usize;
+        for (line_index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() { continue; }
+            if line.len() > MAX_RECORD_BYTES {
+                blockers.push(format!("{name} record {} exceeds the 256 KiB safety limit.", line_index + 1));
+                continue;
+            }
+            let example: InstructionExample = match serde_json::from_str(line) {
+                Ok(value) => value,
+                Err(error) => {
+                    blockers.push(format!("{name} record {} is invalid JSON: {error}", line_index + 1));
+                    continue;
+                }
+            };
+            if example.instruction.trim().is_empty() || example.response.trim().is_empty()
+                || example.source_id.trim().is_empty() || example.source.trim().is_empty()
+                || example.license.trim().is_empty()
+            {
+                blockers.push(format!("{name} record {} is missing required instruction or provenance fields.", line_index + 1));
+                continue;
+            }
+            let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
+            let pair_hash = hex::encode(Sha256::digest(pair.as_bytes()));
+            if !pair_hashes.insert(pair_hash) {
+                blockers.push(format!("Duplicate instruction/response pair detected in {name}; re-prepare to remove duplicates."));
+            }
+            match source_splits.get(&example.source_id) {
+                Some(previous) if *previous != index => {
+                    blockers.push(format!("Source ID '{}' appears in more than one split; source leakage detected.", example.source_id));
+                }
+                _ => { source_splits.insert(example.source_id.clone(), index); }
+            }
+            if example.contains_private_data && !manifest.private_data_authorized {
+                blockers.push(format!("{name} contains private data but the manifest does not record authorization."));
+            }
+            split_count += 1;
+        }
+        observed_counts[index] = split_count;
+        if split_count != **expected_records {
+            blockers.push(format!("{name} contains {split_count} records, but the manifest declares {expected_records}."));
+        }
+    }
+
+    if blockers.is_empty() {
+        checks_passed.push("All three JSONL splits pass SHA-256, UTF-8, record schema, and provenance validation.".into());
+    }
+    if observed_counts[0] < MIN_TRAIN {
+        blockers.push(format!("Training split has {} examples; at least {MIN_TRAIN} are required.", observed_counts[0]));
+    }
+    for (name, count) in [("validation", observed_counts[1]), ("test", observed_counts[2])] {
+        if count < MIN_HELD_OUT {
+            blockers.push(format!("{name} split has {count} examples; at least {MIN_HELD_OUT} are required."));
+        }
+    }
+    if observed_counts.iter().all(|count| *count >= MIN_HELD_OUT)
+        && observed_counts[0] >= MIN_TRAIN
+    {
+        checks_passed.push("Training, validation, and test splits meet the minimum example counts.".into());
+    }
+    let total = observed_counts.iter().sum::<usize>();
+    let distinct_sources = source_splits.len();
+    if total != manifest.records_total {
+        blockers.push(format!("Split total {total} does not match manifest total {}.", manifest.records_total));
+    }
+    if distinct_sources != manifest.distinct_sources {
+        blockers.push(format!("Observed source count {distinct_sources} does not match manifest count {}.", manifest.distinct_sources));
+    }
+    if manifest.records_train != observed_counts[0]
+        || manifest.records_validation != observed_counts[1]
+        || manifest.records_test != observed_counts[2]
+    {
+        blockers.push("Manifest split counts do not match the validated JSONL files.".into());
+    } else if total == manifest.records_total && distinct_sources == manifest.distinct_sources {
+        checks_passed.push("Manifest record totals and independent-source count match the actual files.".into());
+    }
+    if total < 100 {
+        warnings.push("Small supervised dataset: fewer than 100 unique examples may lead to weak or unstable adaptation.".into());
+    }
+    if observed_counts[1] < 10 || observed_counts[2] < 10 {
+        warnings.push("Held-out validation/test splits are small; evaluation metrics may be noisy.".into());
+    }
+    if distinct_sources < 10 {
+        warnings.push("Fewer than 10 independent sources; performance may generalize poorly to new conversations or documents.".into());
+    }
+    let status = if !blockers.is_empty() { InstructionReadinessStatus::Blocked }
+        else if !warnings.is_empty() { InstructionReadinessStatus::Warnings }
+        else { InstructionReadinessStatus::Ready };
+    Ok(InstructionDatasetReadiness {
+        status, records_total: total, records_train: observed_counts[0],
+        records_validation: observed_counts[1], records_test: observed_counts[2],
+        distinct_sources, blockers, warnings, checks_passed,
+    })
+}
+
 pub fn prepare_instruction_dataset(
     request: &InstructionDatasetRequest,
 ) -> Result<InstructionDatasetSummary, String> {
@@ -248,6 +415,36 @@ mod tests {
         assert!(train_ids.is_disjoint(&test_ids));
         assert!(validation_ids.is_disjoint(&test_ids));
         assert_eq!(manifest.train_sha256, hex::encode(Sha256::digest(fs::read(output.join("train.jsonl")).unwrap())));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+
+    #[test]
+    fn readiness_accepts_valid_splits_and_detects_tampering() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("input.jsonl");
+        let lines = fixture_sources().into_iter().take(100).enumerate().map(|(index, source)| {
+            serde_json::to_string(&InstructionExample {
+                instruction: format!("Question {index}"),
+                response: format!("Answer {index}"),
+                source_id: source, source: "fixture".into(), license: "CC0".into(),
+                contains_private_data: false,
+            }).unwrap()
+        }).collect::<Vec<_>>();
+        fs::write(&input, lines.join("\n")).unwrap();
+        let output = root.join("prepared");
+        prepare_instruction_dataset(&InstructionDatasetRequest {
+            input_jsonl: input, output_dir: output.clone(), dataset_name: "readiness".into(),
+            language: "en".into(), private_data_authorized: false,
+        }).unwrap();
+        let report = assess_instruction_dataset(&output).unwrap();
+        assert!(report.is_trainable(), "{report:?}");
+        assert!(report.blockers.is_empty());
+        fs::write(output.join("train.jsonl"), "{}\n").unwrap();
+        let report = assess_instruction_dataset(&output).unwrap();
+        assert_eq!(report.status, InstructionReadinessStatus::Blocked);
+        assert!(!report.is_trainable());
         fs::remove_dir_all(root).unwrap();
     }
 
