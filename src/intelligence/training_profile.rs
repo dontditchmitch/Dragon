@@ -35,6 +35,36 @@ pub enum CapacityDecision { Fits, Warning, Blocked }
 
 /// Apply a 70% of available-memory safety budget; never treats an estimate as
 /// a guarantee because allocator/runtime overhead and OS pressure vary.
+/// Select the largest supported profile that fits within 70% of currently
+/// available RAM. Unknown memory falls back to Low Memory.
+pub fn recommend_profile(available_memory_bytes: u64) -> TrainingProfile {
+    if available_memory_bytes == 0 { return TrainingProfile::LowMemory; }
+    [TrainingProfile::HighCapacity, TrainingProfile::Balanced, TrainingProfile::LowMemory]
+        .into_iter()
+        .find(|profile| assess_memory(*profile, available_memory_bytes) == CapacityDecision::Fits)
+        .unwrap_or(TrainingProfile::LowMemory)
+}
+
+/// Budget available to model training after reserving 30% of free RAM.
+pub fn training_memory_budget(available_memory_bytes: u64) -> u64 {
+    if available_memory_bytes == 0 { 512 * 1024 * 1024 }
+    else { available_memory_bytes.saturating_mul(70) / 100 }
+}
+
+/// Reject a run before allocating model/optimizer/activation tensors if its
+/// estimated peak exceeds the hardware-derived budget. The estimate is
+/// intentionally conservative but cannot account for every allocator buffer.
+pub fn check_training_memory(required_bytes: u64, available_memory_bytes: u64) -> Result<u64, String> {
+    let budget = training_memory_budget(available_memory_bytes);
+    if required_bytes > budget {
+        return Err(format!(
+            "training needs an estimated {} MiB, but Dragon's safe memory budget is {} MiB. Close other applications or use a smaller model/dataset.",
+            required_bytes / (1024 * 1024), budget / (1024 * 1024)
+        ));
+    }
+    Ok(budget)
+}
+
 pub fn assess_memory(profile: TrainingProfile, available_memory_bytes: u64) -> CapacityDecision {
     let required = profile.capacity().estimated_peak_ram_bytes;
     let safe_budget = available_memory_bytes.saturating_mul(70) / 100;
@@ -54,6 +84,16 @@ pub fn assess_memory(profile: TrainingProfile, available_memory_bytes: u64) -> C
         assert_eq!(assess_memory(TrainingProfile::HighCapacity, 1024*1024*1024), CapacityDecision::Blocked);
         assert_eq!(assess_memory(TrainingProfile::LowMemory, 1024*1024*1024), CapacityDecision::Fits);
     }
+    #[test] fn hardware_memory_selects_a_safe_profile_and_budget() {
+        assert_eq!(recommend_profile(0), TrainingProfile::LowMemory);
+        assert_eq!(recommend_profile(1024 * 1024 * 1024), TrainingProfile::LowMemory);
+        assert_eq!(recommend_profile(2 * 1024 * 1024 * 1024), TrainingProfile::Balanced);
+        assert_eq!(recommend_profile(6 * 1024 * 1024 * 1024), TrainingProfile::HighCapacity);
+        assert_eq!(training_memory_budget(2 * 1024 * 1024 * 1024), 1433 * 1024 * 1024);
+        assert!(check_training_memory(600 * 1024 * 1024, 1024 * 1024 * 1024).is_err());
+        assert!(check_training_memory(400 * 1024 * 1024, 1024 * 1024 * 1024).is_ok());
+    }
+
     #[test] fn profile_limits_are_monotonic() {
         let low = TrainingProfile::LowMemory.capacity();
         let balanced = TrainingProfile::Balanced.capacity();
