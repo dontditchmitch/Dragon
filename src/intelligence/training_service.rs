@@ -945,6 +945,19 @@ mod tests {
         promote_candidate(&run_dir, &active_dir).unwrap();
         assert!(super::super::NativeLanguageModel::load(&active_dir).is_ok());
         assert!(active_dir.join("model.ckpt").is_file());
+
+        // A candidate that was evaluated previously must not be promotable
+        // after one of its immutable evaluation artifacts has changed.
+        let validation_path = run_dir.join("validation.tokens");
+        let mut changed = fs::read(&validation_path).unwrap();
+        let last = changed.len() - 1;
+        changed[last] ^= 0x01;
+        fs::write(&validation_path, changed).unwrap();
+        let untouched_active = root.join("active-after-tamper");
+        assert!(promote_candidate(&run_dir, &untouched_active)
+            .unwrap_err().contains("integrity check failed"));
+        assert!(!untouched_active.exists());
+        assert!(super::super::NativeLanguageModel::load(&active_dir).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 
