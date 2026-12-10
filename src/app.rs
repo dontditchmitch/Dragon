@@ -1019,7 +1019,13 @@ impl DragonApp {
             ui.text_edit_singleline(&mut self.sft_source_run);
         });
         ui.label("Prepared instruction dataset directory:");
-        ui.text_edit_singleline(&mut self.sft_dataset_dir);
+        if ui.text_edit_singleline(&mut self.sft_dataset_dir).changed() {
+            // Dataset approval is tied to the exact prepared folder. Editing the
+            // path must revoke approval so a different dataset cannot be trained
+            // under a stale consent action.
+            self.sft_training_approved = false;
+            self.sft_status = "Dataset folder changed. Review and approve it again before training.".into();
+        }
         ui.horizontal(|ui| {
             ui.label("SFT steps");
             ui.add(egui::TextEdit::singleline(&mut self.sft_steps).desired_width(90.0));
