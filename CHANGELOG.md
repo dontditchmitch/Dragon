@@ -1,4 +1,5 @@
 ## Unreleased — Dragon 0.4.1
+- Reconcile the CI status record with PR head `125b8212f72aad53d3d14d4944f096f7574dbc04`: the workflow is enabled and configured for pull requests, but GitHub reports no exact-head run or commit status. The missing run's cause is not established; no test pass is inferred.
 - Remove obsolete standalone Training, Knowledge & Learning, and Models navigation instructions from current README, importer, SFT, model activation, and LLM workflow guides; standardize current directions on Model Workshop → Data / Training / Model. Historical release notes retain retired names only to explain past behavior.
 - Refresh the 0.4.1 status guide with the current branch head and exact-head CI state; no workflow run exists for the latest documentation head, so the branch remains unverified.
 - Update the no-model chat guidance to direct users to Model Workshop → Training and explicitly describe verified-candidate promotion; add a regression test preventing the obsolete Training-page wording from returning.
