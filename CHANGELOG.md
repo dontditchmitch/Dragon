@@ -5,6 +5,13 @@
 - Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
 
 ## Unreleased
+- Treat parser-detected private character archives as authoritative; the UI can no longer uncheck privacy classification to bypass authorization.
+- Reset private-import consent when the selected source file changes, and invalidate stale SFT preparation status when source metadata or JSON mapping changes.
+- Prevent pretraining, supervised fine-tuning, and dataset preparation/resume actions from starting concurrently.
+- Invalidate general dataset approval when source paths, output folder, provenance, language, collection date, or privacy declarations are edited.
+- Clarify that imported conversation history is excluded from training unless examples are individually reviewed and approved for SFT.
+- Report additional structured files dropped together with the first file instead of silently ignoring them.
+- Replace obsolete 0.2.8 changelog and footer branding with the current package version and local-first assistant identity.
 - Fix character-profile import authorization: non-private profiles can be added without a privacy attestation, while private conversations still require explicit permission.
 - Clarify that Dexie character archives automatically include their linked full conversation threads; adding a profile does not implicitly approve dialogue for model training.
 - Add regression tests for both non-private and private profile authorization paths.
