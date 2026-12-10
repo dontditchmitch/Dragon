@@ -955,7 +955,7 @@ mod tests {
         fs::write(&validation_path, changed).unwrap();
         let untouched_active = root.join("active-after-tamper");
         assert!(promote_candidate(&run_dir, &untouched_active)
-            .unwrap_err().contains("integrity check failed"));
+            .unwrap_err().contains("candidate validation corpus is invalid"));
         assert!(!untouched_active.exists());
         assert!(super::super::NativeLanguageModel::load(&active_dir).is_ok());
         fs::remove_dir_all(root).unwrap();
