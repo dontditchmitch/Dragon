@@ -1673,10 +1673,32 @@ impl DragonApp {
         });
     }
 
-    fn overview(&self, ui: &mut egui::Ui) {
-        ui.heading("Dragon Overview");
-        ui.label(&self.status);
-        ui.add_space(12.0);
+    fn overview(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Welcome to Dragon");
+        ui.label("Your local assistant, knowledge, and learning workspace.");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.add_sized([190.0, 38.0], egui::Button::new("Start a conversation")).clicked() {
+                self.page = Page::Assistant;
+            }
+            if ui.add_sized([190.0, 38.0], egui::Button::new("Add knowledge")).clicked() {
+                self.page = Page::Training;
+            }
+        });
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.strong("Dragon status");
+            ui.label(&self.status);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Model: {}", self.assistant.model_name()));
+                ui.separator();
+                ui.label(format!("Memories: {}", self.database.memory_count().unwrap_or(0)));
+                ui.separator();
+                ui.label(format!("System: {} / {}", self.hardware.os, self.hardware.architecture));
+            });
+        });
+        ui.add_space(14.0);
+        ui.heading("Installation details");
         egui::Grid::new("status_grid").num_columns(2).striped(true).show(ui, |ui| {
             ui.label("Dragon identity"); ui.monospace(self.identity.dragon_id.to_string()); ui.end_row();
             ui.label("This installation"); ui.monospace(self.identity.instance_id.to_string()); ui.end_row();
@@ -1730,29 +1752,39 @@ impl eframe::App for DragonApp {
             ui.horizontal(|ui| {
                 ui.heading("🐉 Dragon");
                 ui.separator();
-                ui.label("Local-first autonomous assistant");
+                ui.label("Your private, local assistant");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("{:?}", self.node.role));
                 });
             });
         });
 
-        egui::SidePanel::left("navigation").resizable(false).default_width(172.0).show(ctx, |ui| {
-            ui.heading("Control Center");
+        egui::SidePanel::left("navigation").resizable(true).default_width(190.0).min_width(160.0).show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.heading("Workspace");
             ui.separator();
-            ui.selectable_value(&mut self.page, Page::Overview, "Overview");
+            ui.selectable_value(&mut self.page, Page::Overview, "Home");
             ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");
-            ui.selectable_value(&mut self.page, Page::Training, "Model Training");
-            ui.selectable_value(&mut self.page, Page::Agents, "Agents");
-            ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
-            ui.selectable_value(&mut self.page, Page::Memory, "Memory");
-            ui.selectable_value(&mut self.page, Page::Network, "Network");
-            ui.selectable_value(&mut self.page, Page::Files, "Files & Server");
+            ui.selectable_value(&mut self.page, Page::Training, "Knowledge & Learning");
             ui.selectable_value(&mut self.page, Page::Models, "Models");
-            ui.selectable_value(&mut self.page, Page::Health, "System Health");
-            ui.selectable_value(&mut self.page, Page::Changelog, "Changelog");
-            ui.selectable_value(&mut self.page, Page::Updates, "Updates");
-            ui.selectable_value(&mut self.page, Page::Settings, "Settings");
+            ui.selectable_value(&mut self.page, Page::Health, "Activity & Health");
+            ui.add_space(12.0);
+            egui::CollapsingHeader::new("Advanced")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.selectable_value(&mut self.page, Page::Agents, "Agents");
+                    ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
+                    ui.selectable_value(&mut self.page, Page::Memory, "Memory");
+                    ui.selectable_value(&mut self.page, Page::Network, "Network");
+                    ui.selectable_value(&mut self.page, Page::Files, "Files & Server");
+                    ui.selectable_value(&mut self.page, Page::Changelog, "Changelog");
+                    ui.selectable_value(&mut self.page, Page::Updates, "Updates");
+                    ui.selectable_value(&mut self.page, Page::Settings, "Settings");
+                });
+            ui.add_space(12.0);
+            ui.separator();
+            ui.small("Automatic by default");
+            ui.small("Advanced controls stay out of the way.");
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1764,9 +1796,14 @@ impl eframe::App for DragonApp {
                 match self.page {
                     Page::Overview => self.overview(ui),
                     Page::Assistant => {},
-                    Page::Training => self.training_page(ui),
-                    Page::Agents => Self::placeholder(ui, "Agents", "Concurrent agent management and resource-aware scheduling will appear here."),
-                    Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning, execution status, checkpoints, and recovery will appear here."),
+                    Page::Training => {
+                        ui.heading("Knowledge & Learning");
+                        ui.label("Bring in conversations and documents. Dragon organizes the content, keeps original imports, and prepares learning data for your review.");
+                        ui.add_space(8.0);
+                        self.training_page(ui);
+                    },
+                    Page::Agents => Self::placeholder(ui, "Agents", "Agent orchestration is an advanced capability and is not required for everyday assistant use."),
+                    Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning and orchestration are advanced capabilities. The core assistant remains usable without configuring them."),
                     Page::Memory => Self::placeholder(ui, "Memory", "Shared and device-local memory browsing and management will appear here."),
                     Page::Network => {
                         ui.heading("Network & Connected Installations");
