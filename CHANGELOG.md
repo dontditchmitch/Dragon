@@ -1,4 +1,6 @@
 ## Unreleased — Dragon 0.4.1
+- Consolidate Training/Knowledge and Models navigation into a single Model Workshop with Data & Training and Model tabs; deeper page separation and the full UI functional audit remain in progress.
+- Verify the corrected instruction split-writer implementation with passing Windows and Ubuntu Rust checks/tests and signed release tooling (run 48637895171 on commit d90f00a). This evidence predates the subsequent Model Workshop UI change, which still requires fresh CI.
 - Verify the corrected JSONL streaming parser and regression fixtures with passing Ubuntu and Windows Rust CI plus signed-release tooling tests (run 48633329519 on commit 7d44141a). This CI result does not represent full 0.4.1 release acceptance.
 
 - Fix malformed Rust escape text that broke compilation in the explicit JSONL streaming path; correct JSONL regression fixtures to encode actual JSON records and newline separators, and enforce the 100,000 limit against non-empty source records (not only successfully mapped outputs). These corrections passed Windows and Ubuntu CI in run 48633329519 on commit 7d44141a.
