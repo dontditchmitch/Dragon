@@ -13,7 +13,7 @@ use eframe::egui;
 enum Page { Overview, Assistant, Workshop, Agents, Tasks, Memory, Network, Files, Health, Changelog, Updates, Settings }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkshopTab { DataTraining, Model }
+enum WorkshopTab { Data, Training, Model }
 
 pub struct DragonApp {
     identity: Identity,
@@ -107,7 +107,7 @@ impl DragonApp {
         update_service: UpdateService) -> Self {
         Self { identity, hardware, node, database, settings,
             peer_security, assistant, update_service, update_status: UpdateStatus::Disabled,
-            status: "Core initialized".into(), page: Page::Overview, workshop_tab: WorkshopTab::DataTraining,
+            status: "Core initialized".into(), page: Page::Overview, workshop_tab: WorkshopTab::Data,
             dataset_name: "Dragon local corpus".into(),
             dataset_description: String::new(),
             dataset_license: String::new(),
@@ -1085,7 +1085,8 @@ impl DragonApp {
 
     /// Simplified training landing page. Normal intake starts with drag-and-drop;
     /// provenance, mapping and recovery controls remain available under Advanced.
-    fn training_page(&mut self, ui: &mut egui::Ui) {
+    fn workshop_data_page(&mut self, ui: &mut egui::Ui) {
+
         // Available RAM changes while other applications run; refresh it when
         // the training screen is visible instead of trusting startup values.
         self.hardware = crate::hardware::HardwareSnapshot::detect();
@@ -1228,6 +1229,9 @@ impl DragonApp {
                 .desired_width(f32::INFINITY).text("Importing files and preparing corpus — working…"));
         }
         ui.add_space(8.0);
+    }
+
+    fn workshop_training_page(&mut self, ui: &mut egui::Ui) {
         ui.group(|ui| {
             ui.heading("Training progress");
             ui.label(&self.training_status);
@@ -1805,12 +1809,14 @@ impl eframe::App for DragonApp {
                         ui.label("Import and prepare local data, train Dragon, and manage verified model checkpoints.");
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.workshop_tab, WorkshopTab::DataTraining, "Data & Training");
+                            ui.selectable_value(&mut self.workshop_tab, WorkshopTab::Data, "Data");
+                            ui.selectable_value(&mut self.workshop_tab, WorkshopTab::Training, "Training");
                             ui.selectable_value(&mut self.workshop_tab, WorkshopTab::Model, "Model");
                         });
                         ui.separator();
                         match self.workshop_tab {
-                            WorkshopTab::DataTraining => self.training_page(ui),
+                            WorkshopTab::Data => self.workshop_data_page(ui),
+                            WorkshopTab::Training => self.workshop_training_page(ui),
                             WorkshopTab::Model => self.models_page(ui),
                         }
                     },
