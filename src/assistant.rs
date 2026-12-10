@@ -436,7 +436,7 @@ impl Assistant {
                 anyhow::ensure!(bytes_written.saturating_add(line_bytes) <= MAX_EXPORT_BYTES,
                     "approved personality export exceeds the 256 MiB safety limit");
                 writer.write_all(&line).with_context(|| format!("could not write {}", temp.display()))?;
-                writer.write_all(b"\\n").with_context(|| format!("could not write {}", temp.display()))?;
+                writer.write_all(b"\n").with_context(|| format!("could not write {}", temp.display()))?;
                 bytes_written += line_bytes;
                 count += 1;
             }
