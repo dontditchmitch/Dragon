@@ -41,3 +41,9 @@ The readiness policy currently requires at least 10 training conversations, 2 va
 - **Blocked** — required artifacts, integrity, provenance counts, split sizes, tokenizer validation, or minimum batch requirements fail. The report includes actionable blockers.
 
 This is a structural and compatibility check, not a judge of factual correctness, conversational quality, safety, representativeness, or legal permission. A warning state is trainable; a blocked state is not. The assessment does not start training, alter model weights, or promote a candidate.
+
+## Training-interface readiness gate for supervised fine-tuning
+
+After Dragon prepares an imported conversation/Q&A dataset, the Training page runs `assess_instruction_dataset(output_dir)` before showing the approval action. It verifies the manifest version, all three split hashes and record counts, UTF-8/JSONL structure, required instruction/response/provenance fields, duplicate instruction-response pairs, source isolation between splits, and private-data authorization metadata.
+
+The interface reports **Ready**, **Warnings**, or **Blocked** with passed checks and actionable diagnostics. Blocked datasets cannot be approved for SFT. Warning-state datasets require a separate explicit approval. Readiness approval does not bypass the separate requirement for an evaluated Dragon starting model: the SFT worker rechecks model/checkpoint/tokenizer compatibility when training starts. No model weights are changed by dataset preparation or readiness assessment.
