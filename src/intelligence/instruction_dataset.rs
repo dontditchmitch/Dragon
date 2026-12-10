@@ -292,6 +292,7 @@ pub fn prepare_instruction_dataset(
         return Err("source-isolated train/validation/test splits require at least 3 distinct source_id values".into());
     }
 
+    let input_hash = hex::encode(input_hasher.finalize());
     fs::create_dir_all(&request.output_dir).map_err(|e| e.to_string())?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let stage = request.output_dir.join(format!(".instruction-stage-{}-{nonce}", std::process::id()));
@@ -306,9 +307,11 @@ pub fn prepare_instruction_dataset(
         let mut reader = BufReader::new(file);
         let mut line = Vec::new();
         let mut second_pass_unique = HashSet::new();
+        let mut second_input_hasher = Sha256::new();
         let mut second_line_number = 0usize;
         while read_bounded_line(&mut reader, &mut line)? {
             second_line_number += 1;
+            second_input_hasher.update(&line);
             let trimmed = line.strip_suffix(b"\\n").unwrap_or(&line);
             let trimmed = trimmed.strip_suffix(b"\\r").unwrap_or(trimmed);
             if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
@@ -323,7 +326,7 @@ pub fn prepare_instruction_dataset(
             serialized.push(b'\\n');
             writers[split].write_record(&serialized)?;
         }
-        if second_pass_unique.len() != unique_count {
+        if second_pass_unique.len() != unique_count || hex::encode(second_input_hasher.finalize()) != input_hash {
             return Err("input changed while instruction splits were being prepared; retry the import".into());
         }
         for (name, writer) in ["train.jsonl", "validation.jsonl", "test.jsonl"].iter().zip(writers.iter()) {
@@ -338,7 +341,7 @@ pub fn prepare_instruction_dataset(
             dataset_name: request.dataset_name.trim().to_owned(),
             language: request.language.trim().to_owned(),
             created_unix_seconds: now,
-            input_sha256: hex::encode(input_hasher.finalize()),
+            input_sha256: input_hash.clone(),
             train_sha256: finalized[0].0.clone(),
             validation_sha256: finalized[1].0.clone(),
             test_sha256: finalized[2].0.clone(),
