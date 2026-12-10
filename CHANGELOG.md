@@ -1,4 +1,8 @@
 ## Unreleased — Dragon 0.4.1
+- Stream approved personality-example JSONL exports to a unique staged file instead of building the complete serialized export in memory. Enforce a 256 MiB output limit, flush and sync before replacement, retain a backup of the previous export during installation, and attempt restoration if installation fails.
+- Add regression coverage proving that an export with no approved examples fails without replacing an existing valid export; the existing JSONL parsing test also verifies valid newline-delimited output.
+- Refresh the 0.4.1 status record to PR #36 head `b50455ab3d887aa84e7420c1b9c55dde7d1f1535`. GitHub reports no exact-head pull-request workflow run; current CI and runtime acceptance remain unverified. The earlier successful CI runs validate older commits only.
+
 - Reconcile the CI status record with PR head `125b8212f72aad53d3d14d4944f096f7574dbc04`: the workflow is enabled and configured for pull requests, but GitHub reports no exact-head run or commit status. The missing run's cause is not established; no test pass is inferred.
 - Remove obsolete standalone Training, Knowledge & Learning, and Models navigation instructions from current README, importer, SFT, model activation, and LLM workflow guides; standardize current directions on Model Workshop → Data / Training / Model. Historical release notes retain retired names only to explain past behavior.
 - Refresh the 0.4.1 status guide with the current branch head and exact-head CI state; no workflow run exists for the latest documentation head, so the branch remains unverified.
