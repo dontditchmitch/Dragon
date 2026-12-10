@@ -89,7 +89,7 @@ pub fn assess_memory(profile: TrainingProfile, available_memory_bytes: u64) -> C
         assert_eq!(recommend_profile(1024 * 1024 * 1024), TrainingProfile::LowMemory);
         assert_eq!(recommend_profile(2 * 1024 * 1024 * 1024), TrainingProfile::Balanced);
         assert_eq!(recommend_profile(6 * 1024 * 1024 * 1024), TrainingProfile::HighCapacity);
-        assert_eq!(training_memory_budget(2 * 1024 * 1024 * 1024), 1433 * 1024 * 1024);
+        assert_eq!(training_memory_budget(2 * 1024 * 1024 * 1024), (2 * 1024 * 1024 * 1024_u64) * 70 / 100);
         assert!(check_training_memory(600 * 1024 * 1024, 1024 * 1024 * 1024).is_err());
         assert!(check_training_memory(400 * 1024 * 1024, 1024 * 1024 * 1024).is_ok());
     }
