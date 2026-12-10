@@ -158,7 +158,7 @@ impl NoModel {
     /// No model has been promoted yet.
     pub fn not_installed() -> Self {
         Self {
-            reason: "No local model is installed yet. Train a model on the Training page and promote it, then restart Dragon.".into(),
+            reason: "No local model is installed yet. Open Model Workshop -> Training, complete a training run, and promote its verified candidate. Then restart Dragon to load the newly activated model.".into(),
         }
     }
 
@@ -1103,6 +1103,15 @@ mod tests {
         assert!(!assistant.is_busy());
         assert!(assistant.notice.as_deref().unwrap_or("").contains("No local model"));
         assert_eq!(assistant.messages.len(), 1);
+    }
+
+    #[test]
+    fn no_model_guidance_points_to_model_workshop() {
+        let request = GenerationRequest::new(Vec::new(), 8);
+        let message = NoModel::not_installed().generate(&request).unwrap_err().to_string();
+        assert!(message.contains("Model Workshop"));
+        assert!(message.contains("verified candidate"));
+        assert!(!message.contains("Training page"));
     }
 
     #[test]
