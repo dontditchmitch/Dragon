@@ -400,8 +400,8 @@ fn preview_jsonl_streaming(
     let mut line_no = 0usize;
     while read_bounded_jsonl_line(&mut reader, &mut line)? {
         line_no += 1;
-        let trimmed = line.strip_suffix(b"\\n").unwrap_or(&line);
-        let trimmed = trimmed.strip_suffix(b"\\r").unwrap_or(trimmed);
+        let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+        let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
         if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
         let value: Value = serde_json::from_slice(trimmed)
             .map_err(|error| JsonImportError::Json(format!("line {line_no}: {error}")))?;
@@ -429,7 +429,8 @@ fn preview_jsonl_streaming(
     })
 }
 
-\npub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, default_source: &str, default_license: &str) -> Result<JsonDatasetPreview, JsonImportError> {
+
+pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, default_source: &str, default_license: &str) -> Result<JsonDatasetPreview, JsonImportError> {
     let path = path.as_ref();
     if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl")) {
         return preview_jsonl_streaming(path, mapping, default_source, default_license);
@@ -668,7 +669,8 @@ pub fn prepare_json_instruction_dataset(
         assert!(preview_jsonl_streaming(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").is_err());
         let _ = fs::remove_file(p);
     }
-\n    #[test] fn detects_jsonl_content_even_when_extension_is_json() {
+
+    #[test] fn detects_jsonl_content_even_when_extension_is_json() {
         let p = fixture("jsonl-content", "{\"instruction\":\"Q1\",\"response\":\"A1\"}\n{\"instruction\":\"Q2\",\"response\":\"A2\"}");
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
         assert_eq!(preview.format, "JSONL");
