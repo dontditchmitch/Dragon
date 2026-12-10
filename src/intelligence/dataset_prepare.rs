@@ -119,7 +119,7 @@ pub fn prepare_approved_conversations(
     let validation_count = write_token_corpus(&validation_corpus_path, encode(&partitions[1])?)?;
     let test_count = write_token_corpus(&test_corpus_path, encode(&partitions[2])?)?;
     let mut source_hashes = std::collections::BTreeMap::<String, (Sha256, u64)>::new();
-    for example in examples.iter().filter(|example| example.approved_for_training) {
+    for example in &approved_examples {
         let entry = source_hashes.entry(example.source_id.clone()).or_insert_with(|| (Sha256::new(), 0));
         entry.0.update(render_example(example).as_bytes());
         entry.1 += 1;
