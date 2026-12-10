@@ -479,7 +479,7 @@ mod tests {
         let (model, optimizer, tokenizer_hash, dataset_hash, progress, metadata) = fixture();
         let path = temp_path("backup");
         save_checkpoint(&path, &model, &optimizer, progress.clone(), metadata.clone()).unwrap();
-        save_checkpoint(&path, &model, &optimizer, progress, metadata).unwrap();
+        save_checkpoint(&path, &model, &optimizer, progress.clone(), metadata.clone()).unwrap();
         let backup = sibling(&path, ".bak");
         assert!(backup.exists());
         let backup_bytes = fs::read(&backup).unwrap();
