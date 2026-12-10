@@ -31,7 +31,7 @@ pub mod token_corpus;
 pub use dataset_prepare::{prepare_approved_conversations, DatasetPreparationConfig, PreparationError, PreparedDataset};
 pub use dataset::{count_splits, read_approved_conversations, split_for_source, ConversationExample, ConversationTurn, DatasetError, DatasetManifest, DatasetSource, DatasetSplit};
 pub use json_dataset::{preview_json_dataset, JsonDatasetKind, JsonDatasetPreview, JsonFieldMapping, JsonImportError, JsonTrainingRecord};
-pub use training_profile::{assess_memory, CapacityDecision, TrainingCapacity, TrainingProfile};
+pub use training_profile::{assess_memory, check_training_memory, recommend_profile, training_memory_budget, CapacityDecision, TrainingCapacity, TrainingProfile};
 pub use local_dataset::{collect_supported_text_files, evaluate_prepared_dataset, prepare_dataset, DatasetEvaluation, DatasetPrepareRequest, DatasetPrepareSummary};
 pub use checkpoint::{
     load_checkpoint, save_checkpoint, tokenizer_fingerprint, CheckpointMetadata,
