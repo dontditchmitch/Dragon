@@ -69,16 +69,25 @@ fn detect_memory_bytes() -> (u64, u64) {
 
 #[cfg(target_os = "macos")]
 fn detect_memory_bytes() -> (u64, u64) {
-    use std::ffi::CString;
-    let key = CString::new("hw.memsize").expect("static sysctl key");
-    let mut total = 0_u64;
-    let mut size = std::mem::size_of::<u64>();
-    unsafe extern "C" { fn sysctlbyname(name: *const i8, oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize, newp: *mut std::ffi::c_void, newlen: usize) -> i32; }
-    // SAFETY: output points to a correctly sized u64; no input buffer is supplied.
-    let result = unsafe { sysctlbyname(key.as_ptr(), (&mut total as *mut u64).cast(),
-        &mut size, std::ptr::null_mut(), 0) };
-    if result == 0 && total > 0 { (total, total / 2) } else { (0, 0) }
+    fn query_u64(name: &str) -> Option<u64> {
+        use std::ffi::CString;
+        let key = CString::new(name).ok()?;
+        let mut value = 0_u64;
+        let mut size = std::mem::size_of::<u64>();
+        unsafe extern "C" { fn sysctlbyname(name: *const i8, oldp: *mut std::ffi::c_void,
+            oldlenp: *mut usize, newp: *mut std::ffi::c_void, newlen: usize) -> i32; }
+        // SAFETY: output points to a correctly sized u64; no input buffer is supplied.
+        let result = unsafe { sysctlbyname(key.as_ptr(), (&mut value as *mut u64).cast(),
+            &mut size, std::ptr::null_mut(), 0) };
+        if result == 0 && size == std::mem::size_of::<u64>() { Some(value) } else { None }
+    }
+    let total = query_u64("hw.memsize").unwrap_or(0);
+    let page_size = query_u64("hw.pagesize").unwrap_or(0);
+    let free = query_u64("vm.page_free_count").unwrap_or(0);
+    let inactive = query_u64("vm.page_inactive_count").unwrap_or(0);
+    let speculative = query_u64("vm.page_speculative_count").unwrap_or(0);
+    let available_pages = free.saturating_add(inactive).saturating_add(speculative);
+    (total, available_pages.saturating_mul(page_size).min(total))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
