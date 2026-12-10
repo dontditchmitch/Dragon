@@ -50,6 +50,9 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      - name: Require release notes for this package version
+        run: python scripts/check_changelog.py --require-version
+
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
