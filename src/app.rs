@@ -10,7 +10,10 @@ use crate::{
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Overview, Assistant, Training, Agents, Tasks, Memory, Network, Files, Models, Health, Changelog, Updates, Settings }
+enum Page { Overview, Assistant, Workshop, Agents, Tasks, Memory, Network, Files, Health, Changelog, Updates, Settings }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkshopTab { DataTraining, Model }
 
 pub struct DragonApp {
     identity: Identity,
@@ -24,6 +27,7 @@ pub struct DragonApp {
     update_status: UpdateStatus,
     status: String,
     page: Page,
+    workshop_tab: WorkshopTab,
     dataset_name: String,
     dataset_description: String,
     dataset_license: String,
@@ -103,7 +107,7 @@ impl DragonApp {
         update_service: UpdateService) -> Self {
         Self { identity, hardware, node, database, settings,
             peer_security, assistant, update_service, update_status: UpdateStatus::Disabled,
-            status: "Core initialized".into(), page: Page::Overview,
+            status: "Core initialized".into(), page: Page::Overview, workshop_tab: WorkshopTab::DataTraining,
             dataset_name: "Dragon local corpus".into(),
             dataset_description: String::new(),
             dataset_license: String::new(),
@@ -1766,8 +1770,7 @@ impl eframe::App for DragonApp {
             ui.heading("Workspace");
             ui.separator();
             ui.selectable_value(&mut self.page, Page::Overview, "Home");
-            ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");            ui.selectable_value(&mut self.page, Page::Training, "Knowledge & Learning");
-            ui.selectable_value(&mut self.page, Page::Models, "Models");
+            ui.selectable_value(&mut self.page, Page::Assistant, "Assistant");            ui.selectable_value(&mut self.page, Page::Workshop, "Model Workshop");
             ui.selectable_value(&mut self.page, Page::Health, "Activity & Health");
             ui.add_space(12.0);
             egui::CollapsingHeader::new("Advanced")
@@ -1797,11 +1800,19 @@ impl eframe::App for DragonApp {
                 match self.page {
                     Page::Overview => self.overview(ui),
                     Page::Assistant => {},
-                    Page::Training => {
-                        ui.heading("Knowledge & Learning");
-                        ui.label("Bring in conversations and documents. Dragon organizes the content, keeps original imports, and prepares learning data for your review.");
+                    Page::Workshop => {
+                        ui.heading("Model Workshop");
+                        ui.label("Import and prepare local data, train Dragon, and manage verified model checkpoints.");
                         ui.add_space(8.0);
-                        self.training_page(ui);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.workshop_tab, WorkshopTab::DataTraining, "Data & Training");
+                            ui.selectable_value(&mut self.workshop_tab, WorkshopTab::Model, "Model");
+                        });
+                        ui.separator();
+                        match self.workshop_tab {
+                            WorkshopTab::DataTraining => self.training_page(ui),
+                            WorkshopTab::Model => self.models_page(ui),
+                        }
                     },
                     Page::Agents => Self::placeholder(ui, "Agents", "Agent orchestration is an advanced capability and is not required for everyday assistant use."),
                     Page::Tasks => Self::placeholder(ui, "Tasks", "Task planning and orchestration are advanced capabilities. The core assistant remains usable without configuring them."),
@@ -1837,7 +1848,6 @@ impl eframe::App for DragonApp {
                         ui.label("No automatic Main Body promotion is performed. This node remains standalone until the consensus layer is implemented.");
                     },
                     Page::Files => Self::placeholder(ui, "Files & Server", "The local file server, shared folders, and access controls will appear here."),
-                    Page::Models => self.models_page(ui),
                     Page::Health => {
                         ui.heading("Activity & System Health");
                         ui.label("A live summary of background work and system recovery status.");
