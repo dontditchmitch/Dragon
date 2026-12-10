@@ -336,304 +336,208 @@ impl DragonApp {
     }
 
     fn assistant_page(&mut self, ui: &mut egui::Ui) {
-        // Replies are collected every frame in `update`, so they are saved and
-        // shown even if the user opened another page while Dragon was answering.
+        // Conversation-first workspace: keep model and personality controls secondary.
         let busy = self.assistant.is_busy();
         let stopping = self.assistant.is_cancelling();
-
-        ui.heading("Assistant");
-        ui.label(format!("Model: {}", self.assistant.model_name()));
-        let profiles = self.assistant.personality_profiles().to_vec();
-        let mut selected_personality = self.assistant.active_personality_id().map(str::to_owned);
-        egui::ComboBox::from_id_salt("assistant_personality_profile")
-            .selected_text(self.assistant.active_personality_name().unwrap_or("Dragon default"))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected_personality, None, "Dragon default");
-                for profile in &profiles {
-                    ui.selectable_value(&mut selected_personality, Some(profile.profile_id.clone()), &profile.name);
+        let available = ui.available_size();
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_min_width(190.0);
+                ui.set_max_width(210.0);
+                ui.heading("Dragon");
+                ui.label(if busy { "● Responding" } else if self.assistant.model_name().starts_with("none") { "○ Model unavailable" } else { "● Ready" });
+                ui.separator();
+                if ui.add_sized([ui.available_width(), 34.0], egui::Button::new("＋  New chat")).clicked() {
+                    match self.assistant.start_new_conversation(&self.database) {
+                        Ok(()) => self.assistant.notice = None,
+                        Err(error) => self.assistant.notice = Some(format!("Could not start a new conversation: {error:#}")),
+                    }
                 }
-            });
-        if selected_personality.as_deref() != self.assistant.active_personality_id() {
-            if let Err(error) = self.assistant.set_active_personality(selected_personality.as_deref()) {
-                self.assistant.notice = Some(format!("Could not change personality: {error:#}"));
-            } else {
-                self.settings.active_personality_id = selected_personality.clone();
-                match AppPaths::discover().and_then(|paths| { paths.ensure()?; self.settings.save(&paths.config.join("dragon.toml")) }) {
-                    Ok(()) => self.assistant.notice = Some(match self.assistant.active_personality_name() {
-                        Some(name) => format!("Personality '{name}' selected and saved."),
-                        None => "Dragon default personality selected and saved.".into(),
-                    }),
-                    Err(error) => self.assistant.notice = Some(format!("Personality changed for this session, but could not save the selection: {error:#}")),
-                }
-            }
-        }
-        if let Some(profile_id) = self.assistant.active_personality_id().map(str::to_owned) {
-            // Keep only lightweight selector metadata here. Cloning full imported
-            // threads every frame duplicates potentially megabytes of conversation
-            // text and can exhaust memory on low-end machines.
-            let imported_threads = self.assistant.personality_profiles().iter()
-                .find(|profile| profile.profile_id == profile_id)
-                .map(|profile| profile.conversation_threads.iter()
-                    .map(|thread| (thread.thread_id.clone(), thread.thread_name.clone(), thread.turns.len()))
-                    .collect::<Vec<_>>())
-                .unwrap_or_default();
-            if !imported_threads.is_empty() {
-                if self.selected_personality_thread_id.as_ref()
-                    .is_none_or(|selected| !imported_threads.iter().any(|thread| &thread.0 == selected)) {
-                    self.selected_personality_thread_id = None;
-                }
-                let selected_name = imported_threads.iter()
-                    .find(|thread| Some(thread.0.as_str()) == self.selected_personality_thread_id.as_deref())
-                    .map(|thread| thread.1.as_str())
-                    .unwrap_or("Choose an imported conversation");
-                ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("assistant_imported_conversation")
-                        .selected_text(selected_name)
-                        .show_ui(ui, |ui| {
-                            for (thread_id, thread_name, turn_count) in &imported_threads {
-                                ui.selectable_value(
-                                    &mut self.selected_personality_thread_id,
-                                    Some(thread_id.clone()),
-                                    format!("{} ({} messages)", thread_name, turn_count),                                );
-                            }                        });
-                    let can_continue = !busy && self.selected_personality_thread_id.is_some();                    if ui.add_enabled(can_continue, egui::Button::new("Continue Conversation")).clicked() {
-                        if let Some(thread_id) = self.selected_personality_thread_id.as_deref() {
-                            if let Err(error) = self.assistant.open_personality_thread(&self.database, &profile_id, thread_id) {
-                                self.assistant.notice = Some(format!("Could not continue imported conversation: {error:#}"));
+                ui.add_space(8.0);
+                ui.label("PERSONALITY");
+                let profiles = self.assistant.personality_profiles().to_vec();
+                let mut selected = self.assistant.active_personality_id().map(str::to_owned);
+                egui::ComboBox::from_id_salt("assistant_personality_profile")
+                    .selected_text(self.assistant.active_personality_name().unwrap_or("Dragon default"))
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut selected, None, "Dragon default");
+                        for profile in &profiles {
+                            ui.selectable_value(&mut selected, Some(profile.profile_id.clone()), &profile.name);
+                        }
+                    });
+                if selected.as_deref() != self.assistant.active_personality_id() {
+                    if let Err(error) = self.assistant.set_active_personality(selected.as_deref()) {
+                        self.assistant.notice = Some(format!("Could not change personality: {error:#}"));
+                    } else {
+                        self.settings.active_personality_id = selected.clone();
+                        if let Ok(paths) = AppPaths::discover() {
+                            if paths.ensure().and_then(|_| self.settings.save(&paths.config.join("dragon.toml"))).is_err() {
+                                self.assistant.notice = Some("Personality changed for this session but could not be saved.".into());
                             }
                         }
                     }
-                });
-                ui.label("Imported conversations are preserved separately from short training examples. Reopening a thread returns to its existing local continuation.");
-            }
-        }
-        if self.assistant.active_personality_id().is_some() {
-            let mut propose = false;
-            let mut approve = false;
-            let mut discard = false;
-            let mut add_preference = false;
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!busy, egui::Button::new("Review conversation learning")).clicked() { propose = true; }
-                if let Some(summary) = self.assistant.learning_proposal_summary() {
-                    ui.label(summary);
-                    if let Some(preview) = self.assistant.learning_proposal_preview() {
-                        ui.collapsing("Review dialogue before saving", |ui| { ui.monospace(preview); });
-                    }
-                    if ui.button("Approve and save").clicked() { approve = true; }
-                    if ui.button("Discard").clicked() { discard = true; }
                 }
-            });
-            if propose {
-                if let Err(error) = self.assistant.propose_conversation_learning() {
-                    self.assistant.notice = Some(format!("Could not prepare learning proposal: {error:#}"));
-                }
-            }
-            if approve {
-                match self.assistant.approve_conversation_learning() {
-                    Ok(()) => self.assistant.notice = Some("Approved conversation examples were saved to this personality profile. No model retraining was started.".into()),
-                    Err(error) => self.assistant.notice = Some(format!("Could not save personality learning: {error:#}")),
-                }
-            }
-            if discard { self.assistant.discard_learning_proposal(); }
-            ui.add_space(6.0);
-            ui.label("Learn a preference (saved to this personality; no model retraining):");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.personality_preference_input)
-                    .desired_width((ui.available_width() - 110.0).max(120.0))
-                    .hint_text("e.g. Prefers concise, direct answers"));
-                if ui.button("Save preference").clicked() { add_preference = true; }
-            });
-            if add_preference {
-                match self.assistant.add_learned_preference(&self.personality_preference_input) {
-                    Ok(()) => { self.personality_preference_input.clear(); self.assistant.notice = Some("Approved preference saved to the active personality.".into()); },
-                    Err(error) => self.assistant.notice = Some(format!("Could not save preference: {error:#}")),
-                }
-            }
-
-            ui.add_space(8.0);
-            ui.label("Correct Dragon's latest reply (saved as an approved example; no immediate weight changes):");
-            ui.add(egui::TextEdit::multiline(&mut self.personality_correction_input)
-                .desired_width(f32::INFINITY)
-                .desired_rows(3)
-                .hint_text("Write the response Dragon should have given"));
-            if ui.button("Save approved correction").clicked() {
-                let latest_pair = self.assistant.messages.iter()
-                    .rev()
-                    .filter(|message| message.role != crate::assistant::ChatRole::System)
-                    .take(2)
-                    .collect::<Vec<_>>();
-                let correction_prompt = if latest_pair.len() == 2
-                    && latest_pair[0].role == crate::assistant::ChatRole::Assistant
-                    && latest_pair[1].role == crate::assistant::ChatRole::User {
-                    Some(latest_pair[1].content.clone())
-                } else { None };
-                match correction_prompt {
-                    Some(user_message) => match self.assistant.add_response_correction(&user_message, &self.personality_correction_input) {
-                        Ok(()) => {
-                            self.personality_correction_input.clear();
-                            self.assistant.notice = Some("Correction saved to this personality as a reusable example. Model weights were not changed.".into());
-                        }
-                        Err(error) => self.assistant.notice = Some(format!("Could not save correction: {error:#}")),
-                    },
-                    None => self.assistant.notice = Some("There is no completed Dragon reply immediately following a user message to correct.".into()),
-                }
-            }
-
-            ui.add_space(8.0);
-            ui.collapsing("Review dialogue examples for model training", |ui| {
-                // Copy only the small example list needed by this review panel.
-                // A full profile clone also copied every archived conversation thread
-                // on every UI frame, even while this collapsing panel was closed.
-                let active = self.assistant.personality_profiles().iter()
-                    .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
-                    .map(|p| (p.name.clone(), p.contains_private_data, p.conversation_examples.clone()));
-                if let Some((profile_name, contains_private_data, conversation_examples)) = active {
-                    let approved = conversation_examples.iter().filter(|example| example.training_approved).count();
-                    ui.label(format!("{} examples approved for SFT out of {} saved examples.", approved, conversation_examples.len()));
-                    let mut changes = Vec::new();
-                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                        for (index, example) in conversation_examples.iter().enumerate() {
-                            ui.group(|ui| {
-                                let mut enabled = example.training_approved;
-                                let approval_label = if enabled { "Approved" } else { "Review" };
-                                if ui.checkbox(&mut enabled, format!("{} — {}", approval_label, example.thread_name)).changed() {
-                                    changes.push((index, enabled));
+                if let Some(profile_id) = self.assistant.active_personality_id().map(str::to_owned) {
+                    let threads = self.assistant.personality_profiles().iter()
+                        .find(|profile| profile.profile_id == profile_id)
+                        .map(|profile| profile.conversation_threads.iter()
+                            .map(|thread| (thread.thread_id.clone(), thread.thread_name.clone(), thread.turns.len()))
+                            .collect::<Vec<_>>()).unwrap_or_default();
+                    if !threads.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label("IMPORTED CHATS");
+                        egui::ComboBox::from_id_salt("assistant_imported_conversation")
+                            .selected_text(self.selected_personality_thread_id.as_ref()
+                                .and_then(|id| threads.iter().find(|thread| &thread.0 == id))
+                                .map(|thread| thread.1.as_str()).unwrap_or("Choose a conversation"))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (id, name, count) in &threads {
+                                    ui.selectable_value(&mut self.selected_personality_thread_id, Some(id.clone()),
+                                        format!("{name} ({count})"));
                                 }
-                                ui.label(format!("{} dialogue turns · source thread {}", example.turns.len(), example.thread_id));
-                                ui.collapsing("Read example", |ui| {
-                                    for turn in &example.turns {
-                                        let who = if turn.speaker == "user" { "User" } else { "Character" };
-                                        ui.label(format!("{who}: {}", turn.text.chars().take(500).collect::<String>()));
-                                    }
-                                });
+                            });
+                        if ui.add_enabled(!busy && self.selected_personality_thread_id.is_some(),
+                            egui::Button::new("Continue imported chat")).clicked() {
+                            if let Some(thread_id) = self.selected_personality_thread_id.as_deref() {
+                                if let Err(error) = self.assistant.open_personality_thread(&self.database, &profile_id, thread_id) {
+                                    self.assistant.notice = Some(format!("Could not open imported conversation: {error:#}"));
+                                }
+                            }
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.label("MODEL");
+                ui.label(self.assistant.model_name());
+                ui.add_space(6.0);
+                ui.label("Your conversations and imported knowledge stay on this device.");
+                ui.add_space(8.0);
+                if ui.button("Knowledge & Learning").clicked() { self.page = Page::Training; }
+                if ui.button("Model settings").clicked() { self.page = Page::Models; }
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_min_width((available.x - 230.0).max(240.0));
+                ui.set_max_width(f32::INFINITY);
+                ui.horizontal(|ui| {
+                    ui.heading(self.assistant.active_personality_name().unwrap_or("New conversation"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(if busy { "Generating…" } else { "Local conversation" });
+                    });
+                });
+                ui.separator();
+                let composer_height = 112.0;
+                let history_height = (ui.available_height() - composer_height - 20.0).max(100.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("dragon_chat_history")
+                    .max_height(history_height)
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.add_space(8.0);
+                        if self.assistant.messages.is_empty() && !busy {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(55.0);
+                                ui.heading("What can I help with?");
+                                ui.label("Ask Dragon a question, continue an imported conversation, or add knowledge.");
+                                ui.add_space(20.0);
                             });
                         }
-                    });
-                    for (index, enabled) in changes {
-                        if let Err(error) = self.assistant.set_personality_example_training_approval(index, enabled) {
-                            self.assistant.notice = Some(format!("Could not update training approval: {error:#}"));
-                        }
-                    }
-                    let distinct_threads = conversation_examples.iter()
-                        .filter(|example| example.training_approved)
-                        .map(|example| example.thread_id.as_str())
-                        .collect::<std::collections::BTreeSet<_>>().len();
-                    ui.label(format!("{} distinct approved conversation source(s). SFT requires at least 3 independent sources for train/validation/test isolation.", distinct_threads));
-                    ui.label("Approval only selects examples for dataset preparation. It does not change Dragon's model weights.");
-                    if ui.button("Export approved examples to SFT").clicked() {
-                        match AppPaths::discover() {
-                            Ok(paths) => {
-                                let output = paths.data.join("datasets").join(format!("personality-approved-{}.jsonl", uuid::Uuid::new_v4()));
-                                match self.assistant.export_approved_personality_examples(&output) {
-                                    Ok(count) => {
-                                        self.sft_input_jsonl = output.display().to_string();
-                                        self.sft_json_source = format!("Dragon personality: {}", profile_name);
-                                        self.sft_json_license = "User-provided conversation; verify usage rights before training".into();
-                                        self.sft_json_preview = None;
-                                        self.sft_training_approved = false;
-                                        self.sft_contains_private = contains_private_data;
-                                        self.sft_private_authorized = false;
-                                        self.sft_output_dir = paths.data.join("datasets").join(format!("personality-sft-{}", uuid::Uuid::new_v4())).display().to_string();
-                                        self.page = Page::Training;
-                                        self.assistant.notice = Some(format!("Exported {count} approved examples. Review the SFT preview and source split requirements before preparing training."));
-                                    }
-                                    Err(error) => self.assistant.notice = Some(format!("Could not export approved examples: {error:#}")),
+                        for message in &self.assistant.messages {
+                            match message.role {
+                                crate::assistant::ChatRole::User => {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                        egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color)
+                                            .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(ui.available_width().min(620.0));
+                                                ui.label(&message.content);
+                                            });
+                                    });
                                 }
+                                crate::assistant::ChatRole::Assistant => {
+                                    ui.horizontal(|ui| { ui.strong("Dragon"); });
+                                    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                                        .show(ui, |ui| {
+                                            ui.set_max_width(ui.available_width().min(760.0));
+                                            ui.label(&message.content);
+                                        });
+                                }
+                                crate::assistant::ChatRole::System => {}
                             }
-                            Err(error) => self.assistant.notice = Some(format!("Could not locate Dragon data directory: {error:#}")),
+                            ui.add_space(10.0);
+                        }
+                        if busy {
+                            let partial = self.assistant.streaming_reply();
+                            ui.strong("Dragon");
+                            if partial.is_empty() {
+                                ui.label(if stopping { "Stopping…" } else { "Thinking…" });
+                            } else {
+                                ui.label(partial);
+                            }
+                        }
+                    });
+                if let Some(notice) = &self.assistant.notice {
+                    ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice);
+                }
+                ui.add_space(6.0);
+                egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let input_width = (ui.available_width() - 90.0).max(120.0);
+                        let response = ui.add_sized([input_width, 66.0],
+                            egui::TextEdit::multiline(&mut self.assistant.input)
+                                .desired_rows(2).hint_text("Message Dragon…"));
+                        let enter_send = response.has_focus() && ui.input(|input|
+                            input.key_pressed(egui::Key::Enter) && !input.modifiers.shift);
+                        let mut send = enter_send;
+                        let mut stop = false;
+                        if busy {
+                            stop = ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Stop" })).clicked();
+                        } else {
+                            send |= ui.add_enabled(!self.assistant.input.trim().is_empty(),
+                                egui::Button::new("Send")).clicked();
+                        }
+                        if stop { self.assistant.cancel(); }
+                        if send && !busy {
+                            let text = std::mem::take(&mut self.assistant.input);
+                            self.assistant.notice = None;
+                            if let Err(error) = self.assistant.send(&self.database, &text) {
+                                self.assistant.input = text;
+                                self.assistant.notice = Some(format!("{error:#}"));
+                            }
+                        }
+                    });
+                    ui.label("Enter to send · Shift+Enter for a new line");
+                });
+                ui.collapsing("Personality & learning", |ui| {
+                    if self.assistant.active_personality_id().is_none() {
+                        ui.label("Choose a personality to review preferences and conversation-learning examples.");
+                    } else {
+                        ui.label("Conversation learning is reviewed and saved as examples. It never changes model weights automatically.");
+                        if ui.button("Review recent conversation for learning").clicked() {
+                            if let Err(error) = self.assistant.propose_conversation_learning() {
+                                self.assistant.notice = Some(format!("Could not prepare learning proposal: {error:#}"));
+                            }
+                        }
+                        if let Some(preview) = self.assistant.learning_proposal_preview() {
+                            ui.monospace(preview);
+                            ui.horizontal(|ui| {
+                                if ui.button("Approve and save").clicked() {
+                                    match self.assistant.approve_conversation_learning() {
+                                        Ok(()) => self.assistant.notice = Some("Approved examples saved. No model retraining was started.".into()),
+                                        Err(error) => self.assistant.notice = Some(format!("Could not save examples: {error:#}")),
+                                    }
+                                }
+                                if ui.button("Discard").clicked() { self.assistant.discard_learning_proposal(); }
+                            });
                         }
                     }
-                    if contains_private_data {
-                        ui.label("This profile contains private/personal data. Explicit training authorization is required in the SFT preparation screen.");
-                    }
-                }
-            });
-
-            let preferences = self.assistant.personality_profiles().iter()
-                .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
-                .map(|p| p.learned_preferences.clone()).unwrap_or_default();
-            for (index, preference) in preferences.iter().enumerate() {
-                let mut remove = false;
-                ui.horizontal(|ui| {
-                    ui.label(format!("• {preference}"));
-                    if ui.small_button("Remove").clicked() { remove = true; }
                 });
-                if remove {
-                    if let Err(error) = self.assistant.remove_learned_preference(index) {
-                        self.assistant.notice = Some(format!("Could not remove preference: {error:#}"));
-                    }
-                    break;
-                }
-            }
-        }
-        ui.separator();
-
-        let history_height = (ui.available_height() - 110.0).max(80.0);
-        egui::ScrollArea::vertical()
-            .max_height(history_height)
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                if self.assistant.messages.is_empty() {
-                    ui.label("No messages yet.");
-                }
-                for message in &self.assistant.messages {
-                    ui.group(|ui| {
-                        ui.strong(message.role.label());
-                        ui.label(&message.content);
-                    });
-                }
-                if busy {
-                    let partial = self.assistant.streaming_reply();
-                    if !partial.is_empty() {
-                        ui.group(|ui| {
-                            ui.strong("Dragon");
-                            ui.label(partial);
-                        });
-                    } else {
-                        ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });                    }
-                }
             });
-        if let Some(notice) = &self.assistant.notice {
-            ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice.as_str());        }
-        ui.separator();
-
-        let mut send_requested = false;
-        let mut stop_requested = false;
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 90.0).max(120.0);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.assistant.input)
-                    .desired_rows(3)
-                    .desired_width(width)
-                    .hint_text("Message Dragon…"),
-            );
-            if busy {
-                let label = if stopping { "Stopping…" } else { "Stop" };
-                if ui.add_enabled(!stopping, egui::Button::new(label)).clicked() {
-                    stop_requested = true;
-                }
-            } else {
-                let can_send = !self.assistant.input.trim().is_empty();
-                if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
-                    send_requested = true;
-                }
-            }
         });
-
-        if stop_requested {
-            self.assistant.cancel();
-        }
-
-        if send_requested {
-            let text = std::mem::take(&mut self.assistant.input);
-            self.assistant.notice = None;
-            if let Err(error) = self.assistant.send(&self.database, &text) {
-                // Keep what the user typed so a rejected message is not lost.
-                self.assistant.input = text;
-                self.assistant.notice = Some(format!("{error:#}"));
-            }
-        }
     }
 
     /// Dataset intake is active; model training and Assistant promotion remain
