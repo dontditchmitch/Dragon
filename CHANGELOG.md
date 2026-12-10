@@ -1,4 +1,5 @@
 ## Unreleased — Dragon 0.4.1
+- Split the unified Model Workshop into distinct Data, Training, and Model tabs; moved the former combined Data/Training view into separate focused page methods. Full UI audit and service/presentation separation remain outstanding.
 - Consolidate Training/Knowledge and Models navigation into a single Model Workshop with Data & Training and Model tabs; deeper page separation and the full UI functional audit remain in progress.
 - Verify the corrected instruction split-writer implementation with passing Windows and Ubuntu Rust checks/tests and signed release tooling (run 48637895171 on commit d90f00a). This evidence predates the subsequent Model Workshop UI change, which still requires fresh CI.
 - Verify the corrected JSONL streaming parser and regression fixtures with passing Ubuntu and Windows Rust CI plus signed-release tooling tests (run 48633329519 on commit 7d44141a). This CI result does not represent full 0.4.1 release acceptance.
