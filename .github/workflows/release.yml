@@ -50,6 +50,10 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Require release notes for this package version
         run: python scripts/check_changelog.py --require-version
 
