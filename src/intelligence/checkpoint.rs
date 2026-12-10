@@ -499,6 +499,10 @@ mod tests {
         fs::write(&path, b"damaged primary checkpoint").unwrap();
         let recovered = load_checkpoint(&path, &tokenizer_hash, &dataset_hash).unwrap();
         assert_eq!(recovered.model.checkpoint_parameters(), model.checkpoint_parameters());
+        let (recovered, origin) =
+            load_checkpoint_with_origin(&path, &tokenizer_hash, &dataset_hash).unwrap();
+        assert_eq!(origin, backup);
+        assert_eq!(recovered.model.checkpoint_parameters(), model.checkpoint_parameters());
 
         // Repairing the primary must not delete the only known-good backup
         // before the replacement is safely installed.
