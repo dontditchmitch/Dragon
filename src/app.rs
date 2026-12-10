@@ -1838,7 +1838,17 @@ impl eframe::App for DragonApp {
                     Page::Files => Self::placeholder(ui, "Files & Server", "The local file server, shared folders, and access controls will appear here."),
                     Page::Models => self.models_page(ui),
                     Page::Health => {
-                        ui.heading("System Health & Recovery");
+                        ui.heading("Activity & System Health");
+                        ui.label("A live summary of background work and system recovery status.");
+                        ui.add_space(8.0);
+                        ui.heading("Current activity");
+                        ui.label(format!("Document import: {}", self.dataset_status.as_deref().unwrap_or("Idle")));
+                        ui.label(format!("Conversation import: {}", if self.sft_json_preview_job.is_some() { "Reading and analyzing file…" } else { self.sft_prepare_status.as_deref().unwrap_or("Idle") }));
+                        ui.label(format!("Dataset preparation: {}", if self.dataset_job.is_some() || self.sft_prepare_job.is_some() { "In progress" } else { "Idle" }));
+                        ui.label(format!("Model training: {}", if self.training_job.is_some() { self.training_status.as_str() } else { "Idle" }));
+                        ui.label(format!("Instruction training: {}", if self.sft_job.is_some() { self.sft_status.as_str() } else { "Idle" }));
+                        ui.add_space(12.0);
+                        ui.heading("Recovery & diagnostics");
                         ui.label(format!("Diagnostic events recorded: {}", self.database.diagnostic_count().unwrap_or(0)));
                         ui.label("Automatic backup: startup check; daily thereafter; keeps the 7 newest snapshots.");
                         ui.label("Backup location: data/backups");
