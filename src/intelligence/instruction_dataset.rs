@@ -440,7 +440,6 @@ mod tests {
 
 
     #[test]
-        #[test]
     fn rejects_instruction_jsonl_records_over_the_streaming_limit() {
         let root = temp_dir();
         fs::create_dir_all(&root).unwrap();
@@ -456,6 +455,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
     fn readiness_accepts_valid_splits_and_detects_tampering() {
         let root = temp_dir();
         fs::create_dir_all(&root).unwrap();
