@@ -653,7 +653,7 @@ pub fn prepare_json_instruction_dataset(
 
     #[test]
     fn streams_explicit_jsonl_without_whole_file_document_parsing() {
-        let p = fixture("streamed-jsonl", "{\\"instruction\\":\\"Q1\\",\\"response\\":\\"A1\\"}\\n{\\"instruction\\":\\"Q2\\",\\"response\\":\\"A2\\"}\\n");
+        let p = fixture("streamed-jsonl", concat!(r#"{"instruction":"Q1","response":"A1"}"#, "\n", r#"{"instruction":"Q2","response":"A2"}"#, "\n"));
         fs::rename(&p, p.with_extension("jsonl")).unwrap();
         let p = p.with_extension("jsonl");
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
@@ -665,7 +665,7 @@ pub fn prepare_json_instruction_dataset(
     #[test]
     fn rejects_oversized_streamed_jsonl_record() {
         let p = std::env::temp_dir().join(format!("dragon-jsonl-limit-{}.jsonl", std::process::id()));
-        fs::write(&p, format!("{{\\"instruction\\":\\"{}\\",\\"response\\":\\"A\\"}}", "x".repeat(MAX_JSONL_RECORD_BYTES))).unwrap();
+        fs::write(&p, format!(r#"{{"instruction":"{}","response":"A"}}"#, "x".repeat(MAX_JSONL_RECORD_BYTES))).unwrap();
         assert!(preview_jsonl_streaming(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").is_err());
         let _ = fs::remove_file(p);
     }
