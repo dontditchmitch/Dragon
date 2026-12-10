@@ -863,6 +863,9 @@ impl DragonApp {
             && self.sft_json_preview.as_ref().is_some_and(|preview| !preview.records.is_empty())
             && (!self.sft_contains_private || self.sft_private_authorized);
         if ui.add_enabled(can_prepare_sft, egui::Button::new("Prepare instruction splits")).clicked() {
+            self.sft_training_approved = false;
+            self.sft_dataset_dir.clear();
+            self.sft_prepare_status = Some("Preparing instruction splits and checking readiness…".into());
             let input_path: std::path::PathBuf = self.sft_input_jsonl.trim().into();
             let output_dir: std::path::PathBuf = self.sft_output_dir.trim().into();
             let dataset_name = self.sft_dataset_name.clone();
@@ -926,10 +929,10 @@ impl DragonApp {
         }
         if let Some(status) = &self.sft_prepare_status {
             if status.starts_with("READINESS_BLOCKED:") {
-                ui.colored_label(egui::Color32::from_rgb(210, 90, 75), status);
+                ui.colored_label(egui::Color32::from_rgb(210, 90, 75), status.as_str());
                 ui.label("Training approval is disabled until the blockers are corrected and the dataset is prepared again.");
             } else if status.starts_with("READINESS_WARNINGS:") {
-                ui.colored_label(egui::Color32::YELLOW, status);
+                ui.colored_label(egui::Color32::YELLOW, status.as_str());
                 if !self.sft_training_approved
                     && ui.button("Review warnings and approve this dataset for SFT").clicked()
                 {
@@ -939,7 +942,7 @@ impl DragonApp {
                     ui.label("Dataset approved with warnings. Model compatibility is checked again when SFT starts.");
                 }
             } else if status.starts_with("READINESS_READY:") {
-                ui.colored_label(egui::Color32::from_rgb(90, 180, 120), status);
+                ui.colored_label(egui::Color32::from_rgb(90, 180, 120), status.as_str());
                 if !self.sft_training_approved
                     && ui.button("Approve validated dataset for SFT").clicked()
                 {
