@@ -109,10 +109,10 @@ impl DragonApp {
             sft_steps: "200".into(), sft_resume_run: String::new(), sft_job: None,
             sft_candidate: None, sft_status: "No SFT run started".into(),
             sft_progress: None, sft_validation_loss: None, sft_test_loss: None,
-            sft_input_jsonl: String::new(), sft_json_source: String::new(), sft_json_license: String::new(),
+            sft_input_jsonl: String::new(), sft_json_source: "Local user import".into(), sft_json_license: "User-provided source; verify usage rights before training".into(),
             sft_json_mapping: JsonFieldMapping::defaults(), sft_json_preview_job: None, sft_json_preview: None,
-            sft_dataset_name: "Dragon instruction corpus".into(),
-            sft_language: "en".into(), sft_output_dir: String::new(),
+            sft_dataset_name: "Dragon imported knowledge".into(),
+            sft_language: "en".into(), sft_output_dir: AppPaths::discover().ok().map(|paths| paths.data.join("datasets").join("imports").display().to_string()).unwrap_or_default(),
             sft_contains_private: false, sft_private_authorized: false,
             sft_prepare_job: None, sft_prepare_status: None, sft_training_approved: false,
             personality_preference_input: String::new(),
@@ -784,17 +784,22 @@ impl DragonApp {
 
     fn instruction_tuning_panel(&mut self, ui: &mut egui::Ui) {
         ui.separator();
-        ui.heading("3. Supervised instruction fine-tuning");
-        ui.label("Fine-tune an evaluated Dragon pretraining candidate with curated instruction/response examples. Prompt tokens are context only; loss is applied to response tokens.");
-        ui.label("Import structured JSON or JSONL. Dragon previews records, maps them to supervised examples, then prepares source-isolated splits. Nothing trains until you approve the prepared dataset.");
-        ui.label("Input conversation or training file (JSON, JSONL, TXT, MD):");
+        ui.heading("Add knowledge or a character");
+        ui.label("Choose a JSON, JSONL, TXT, or Markdown file. Dragon detects the format and organizes conversations, personality details, and reference knowledge. Original files are never modified.");
+        ui.label("Training is a separate, optional step. Importing a character does not change model weights.");
+        ui.label("File path (you can also drop a file into this window):");
         if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
-        ui.horizontal(|ui| {
-            ui.label("Default source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
-            ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
-        });
         let mut mapping_changed = false;
-        ui.collapsing("Structured-data field mapping (JSON/JSONL only; dotted paths supported)", |ui| {
+        ui.collapsing("Advanced import options", |ui| {
+            ui.label("Source and usage terms are saved with training datasets.");
+            ui.horizontal(|ui| {
+                ui.label("Source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+            });
+            ui.horizontal(|ui| {
+                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; }
+            });
+            ui.separator();
+            ui.label("Custom JSON field mapping (usually detected automatically):");
             let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
                 let mut changed = false;
                 ui.horizontal(|ui| { ui.label(label); changed = ui.text_edit_singleline(value.get_or_insert_with(String::new)).changed(); });
@@ -875,15 +880,17 @@ impl DragonApp {
                 if preview.records.len() > 3 { ui.label(format!("…and {} more examples", preview.records.len() - 3)); }
             });
         }
-        ui.horizontal(|ui| {
-            ui.label("Dataset name"); ui.text_edit_singleline(&mut self.sft_dataset_name);
-            ui.label("Language (optional)"); ui.text_edit_singleline(&mut self.sft_language);
+        ui.collapsing("Training preparation options", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Dataset name"); ui.text_edit_singleline(&mut self.sft_dataset_name);
+                ui.label("Language"); ui.text_edit_singleline(&mut self.sft_language);
+            });
+            ui.label("Output folder (defaults to Dragon's local data directory):");
+            ui.text_edit_singleline(&mut self.sft_output_dir);
         });
-        ui.label("Prepared dataset output directory:");
-        ui.text_edit_singleline(&mut self.sft_output_dir);
-        ui.checkbox(&mut self.sft_contains_private, "The input includes private/personal data");
+        ui.checkbox(&mut self.sft_contains_private, "This file contains private or personal conversations");
         if self.sft_contains_private {
-            ui.checkbox(&mut self.sft_private_authorized, "I have explicit authorization to use this private data for training and personality learning");
+            ui.checkbox(&mut self.sft_private_authorized, "I have permission to import and use this data for the selected purpose");
         } else { self.sft_private_authorized = false; }
         // Borrow the preview for rendering. Character archives can contain
         // thousands of full conversation turns; cloning the entire profile set
