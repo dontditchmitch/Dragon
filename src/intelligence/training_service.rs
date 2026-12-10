@@ -635,9 +635,43 @@ pub fn promote_candidate(run_dir: impl AsRef<Path>, active_dir: impl AsRef<Path>
     let tokenizer_hash = tokenizer_fingerprint(&tokenizer)?;
     let dataset_bytes = read_limited(&run_dir.join("dataset-manifest.json"), 4 * 1024 * 1024)?;
     let dataset_hash = hex::encode(Sha256::digest(&dataset_bytes));
+    if dataset_hash != run_manifest.dataset_manifest_sha256 {
+        return Err("candidate dataset manifest fingerprint does not match its run manifest".into());
+    }
+    tokenizer.validate().map_err(|error| format!("candidate tokenizer is invalid: {error}"))?;
+    let train = TokenCorpus::open(run_dir.join("train.tokens"))
+        .map_err(|error| format!("candidate training corpus is invalid: {error}"))?;
+    let validation = TokenCorpus::open(run_dir.join("validation.tokens"))
+        .map_err(|error| format!("candidate validation corpus is invalid: {error}"))?;
+    let test = TokenCorpus::open(run_dir.join("test.tokens"))
+        .map_err(|error| format!("candidate test corpus is invalid: {error}"))?;
+    if train.sha256().map_err(|e| e.to_string())? != run_manifest.train_corpus_sha256
+        || validation.sha256().map_err(|e| e.to_string())? != run_manifest.validation_corpus_sha256
+        || test.sha256().map_err(|e| e.to_string())? != run_manifest.test_corpus_sha256
+    {
+        return Err("candidate token corpus integrity check failed; refusing promotion".into());
+    }
     let verified_checkpoint = load_checkpoint(
         run_dir.join("model.ckpt"), &tokenizer_hash, &dataset_hash,
     ).map_err(|error| format!("candidate verification failed: {error}"))?;
+    let validation_tokens = validation.read_all(MAX_EVAL_TOKENS)
+        .map_err(|error| format!("candidate validation corpus could not be read: {error}"))?;
+    let test_tokens = test.read_all(MAX_EVAL_TOKENS)
+        .map_err(|error| format!("candidate test corpus could not be read: {error}"))?;
+    let verified_validation = evaluate_corpus(
+        &verified_checkpoint.model, &validation_tokens, 1, TRAINING_SEQUENCE_LENGTH, 32,
+    ).map_err(|error| format!("candidate validation re-evaluation failed: {error}"))?;
+    let verified_test = evaluate_corpus(
+        &verified_checkpoint.model, &test_tokens, 1, TRAINING_SEQUENCE_LENGTH, 32,
+    ).map_err(|error| format!("candidate test re-evaluation failed: {error}"))?;
+    let recorded_validation = run_manifest.validation_loss.unwrap();
+    let recorded_test = run_manifest.test_loss.unwrap();
+    if !verified_validation.is_finite() || !verified_test.is_finite()
+        || (verified_validation - recorded_validation).abs() > 1e-3
+        || (verified_test - recorded_test).abs() > 1e-3
+    {
+        return Err("candidate evaluation no longer matches its recorded metrics; refusing promotion".into());
+    }
     for file in ["tokenizer.json", "dataset-manifest.json"] {
         if !run_dir.join(file).is_file() { return Err(format!("candidate is missing {file}")); }
     }
@@ -881,6 +915,17 @@ mod tests {
             metadata,
         ).unwrap();
 
+        let tokens = vec![1_u32; 128];
+        for name in ["train.tokens", "validation.tokens", "test.tokens"] {
+            write_token_corpus(run_dir.join(name), tokens.clone()).unwrap();
+        }
+        let train = TokenCorpus::open(run_dir.join("train.tokens")).unwrap();
+        let validation = TokenCorpus::open(run_dir.join("validation.tokens")).unwrap();
+        let test = TokenCorpus::open(run_dir.join("test.tokens")).unwrap();
+        let validation_tokens = validation.read_all(MAX_EVAL_TOKENS).unwrap();
+        let test_tokens = test.read_all(MAX_EVAL_TOKENS).unwrap();
+        let validation_loss = evaluate_corpus(&model, &validation_tokens, 1, TRAINING_SEQUENCE_LENGTH, 32).unwrap();
+        let test_loss = evaluate_corpus(&model, &test_tokens, 1, TRAINING_SEQUENCE_LENGTH, 32).unwrap();
         fs::copy(&checkpoint, run_dir.join("model.ckpt.bak")).unwrap();
         fs::write(&checkpoint, b"corrupt-primary-checkpoint").unwrap();
         write_run_manifest(&run_dir, &TrainingRunManifest {
@@ -889,12 +934,12 @@ mod tests {
             max_steps: 1,
             seed: 7,
             dataset_manifest_sha256: hex::encode(Sha256::digest(dataset_bytes)),
-            train_corpus_sha256: "a".repeat(64),
-            validation_corpus_sha256: "b".repeat(64),
-            test_corpus_sha256: "c".repeat(64),
+            train_corpus_sha256: train.sha256().unwrap(),
+            validation_corpus_sha256: validation.sha256().unwrap(),
+            test_corpus_sha256: test.sha256().unwrap(),
             created_unix_seconds: 1,
-            validation_loss: Some(1.0),
-            test_loss: Some(1.1),
+            validation_loss: Some(validation_loss),
+            test_loss: Some(test_loss),
         }).unwrap();
 
         promote_candidate(&run_dir, &active_dir).unwrap();
