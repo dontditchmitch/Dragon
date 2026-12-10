@@ -423,11 +423,11 @@ mod tests {
             assert_eq!(artifact.bytes, bytes.len() as u64);
             assert_eq!(artifact.sha256, sha256_bytes(&bytes));
         }
+        let corpus = super::super::token_corpus::TokenCorpus::open(&prepared.training_corpus_path).unwrap();
+        assert!(corpus.token_count() > 0);
         fs::write(root.join("train.tokens"), b"tampered").unwrap();
         assert!(verify_prepared_conversations(&root).is_err());
         assert!(TokenCorpusError::InvalidFormat("unused").to_string().contains("unused"));
-        let corpus = super::super::token_corpus::TokenCorpus::open(&prepared.training_corpus_path).unwrap();
-        assert!(corpus.token_count() > 0);
         let _ = fs::remove_dir_all(root);
         chosen.clear();
     }
