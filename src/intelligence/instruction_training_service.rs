@@ -131,7 +131,7 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
  use super::*;
  use super::super::{DecoderModel,ModelConfig,InstructionExample,InstructionDatasetRequest,prepare_instruction_dataset};
   #[test]fn sft_schedule_is_finite(){let c=opt_config(20);assert_eq!(c.total_steps,20);assert!(c.learning_rate_at(0).is_finite()&&c.learning_rate_at(0)>0.0)}
- #[test]fn atomic_artifact_write_replaces_existing_file_without_losing_previous_on_failure(){
+ #[test]fn atomic_artifact_write_replaces_existing_file(){
   let root=std::env::temp_dir().join(format!("dragon-sft-write-{}",uuid::Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
   let target=root.join("run.json");fs::write(&target,b"prepared").unwrap();
   write(&target,b"running").unwrap();assert_eq!(fs::read(&target).unwrap(),b"running");
