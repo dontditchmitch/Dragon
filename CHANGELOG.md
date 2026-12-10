@@ -1,4 +1,5 @@
 ## Unreleased
+- Revoke supervised fine-tuning approval whenever the prepared dataset directory is edited, preventing a stale approval from authorizing a different dataset.
 - Simplified Knowledge & Learning into a guided import flow: plain-language format detection, personality/conversation/knowledge classification, and a clear separation between importing character data and training model weights.
 - Added sensible source, usage-terms, dataset-name, and local output-folder defaults so ordinary imports require fewer manual fields.
 - Moved custom JSON field mapping and provenance editing into collapsed advanced options; retained explicit authorization for private/personal data.
