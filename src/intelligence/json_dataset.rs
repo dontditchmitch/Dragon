@@ -398,11 +398,16 @@ fn preview_jsonl_streaming(
     let mut records = Vec::new();
     let mut warnings = Vec::new();
     let mut line_no = 0usize;
+    let mut non_empty_records = 0usize;
     while read_bounded_jsonl_line(&mut reader, &mut line)? {
         line_no += 1;
         let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
         let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
         if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
+        non_empty_records += 1;
+        if non_empty_records > MAX_JSON_RECORDS {
+            return Err(JsonImportError::Invalid("JSONL record count exceeds 100,000".into()));
+        }
         let value: Value = serde_json::from_slice(trimmed)
             .map_err(|error| JsonImportError::Json(format!("line {line_no}: {error}")))?;
         check_depth(&value, 0)?;
