@@ -480,9 +480,11 @@ impl DragonApp {
                         if busy {
                             ui.horizontal(|ui| { ui.strong("Dragon"); });
                             let partial = self.assistant.streaming_reply();
-                            ui.label(if partial.is_empty() {
-                                if stopping { "Stopping…".to_owned() } else { "Thinking…".to_owned() }
-                            } else { partial });
+                            if partial.is_empty() {
+                                ui.label(if stopping { "Stopping…" } else { "Thinking…" });
+                            } else {
+                                ui.label(partial);
+                            }
                         }
                     });
                 });
