@@ -130,7 +130,8 @@ pub fn assess_instruction_dataset(
             continue;
         }
         let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if hex::encode(Sha256::digest(&bytes)) != **expected_hash {
+        let actual_hash = hex::encode(Sha256::digest(&bytes));
+        if actual_hash.as_str() != expected_hash.as_str() {
             blockers.push(format!("{name} SHA-256 does not match the instruction manifest."));
             continue;
         }
