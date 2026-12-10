@@ -1,5 +1,5 @@
 //! Background response-only SFT jobs. Source pretraining artifacts are immutable.
-use super::{training_control::{TrainingControl,TrainingControlState},evaluate_instruction_corpus,load_checkpoint,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress};
+use super::{training_control::{TrainingControl,TrainingControlState},evaluate_instruction_corpus,load_checkpoint,load_checkpoint_with_origin,load_supervised_split,run_instruction_training,save_checkpoint,tokenizer_fingerprint,AdamW,CheckpointMetadata,InstructionDatasetManifest,InstructionRunConfig,InstructionTrainingMetrics,NativeLanguageModel,Tokenizer,TrainingConfig,TrainingProgress};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::{fs,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender},Arc},thread,time::{Duration,SystemTime,UNIX_EPOCH}};
@@ -22,8 +22,9 @@ fn prepare(cfg:&InstructionTrainingJobConfig)->Result<PathBuf,String>{
  let src=&cfg.source_run_dir;let sr:serde_json::Value=serde_json::from_slice(&read(&src.join("run.json"),65536)?).map_err(|e|e.to_string())?;
  if sr["status"]!="evaluated"{return Err("SFT source must be an evaluated pretraining candidate".into())}
  let tb=read(&src.join("tokenizer.json"),LIMIT)?;let tok:Tokenizer=serde_json::from_slice(&tb).map_err(|e|e.to_string())?;tok.validate().map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;
- let sb=read(&src.join("dataset-manifest.json"),LIMIT)?;let sh=hex::encode(Sha256::digest(&sb));let source_ckpt=read(&src.join("model.ckpt"),512*1024*1024)?;let source_sha=hex::encode(Sha256::digest(&source_ckpt));
- let state=load_checkpoint(src.join("model.ckpt"),&th,&sh).map_err(|e|format!("source checkpoint verification failed: {e}"))?;
+ let sb=read(&src.join("dataset-manifest.json"),LIMIT)?;let sh=hex::encode(Sha256::digest(&sb));
+ let (state,source_checkpoint_path)=load_checkpoint_with_origin(src.join("model.ckpt"),&th,&sh).map_err(|e|format!("source checkpoint verification failed: {e}"))?;
+ let source_ckpt=read(&source_checkpoint_path,512*1024*1024)?;let source_sha=hex::encode(Sha256::digest(&source_ckpt));
  if state.model.config().vocab_size!=tok.vocabulary_size()||state.model.config().context_length<SEQ{return Err("source model vocabulary/context is incompatible with SFT".into())}
  let ib=read(&cfg.dataset_dir.join("instruction-manifest.json"),LIMIT)?;let im:InstructionDatasetManifest=serde_json::from_slice(&ib).map_err(|e|e.to_string())?;if im.format_version!=1{return Err("unsupported instruction manifest version".into())}
  let tr=load_supervised_split(cfg.dataset_dir.join("train.jsonl"),&im.train_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;
@@ -41,7 +42,9 @@ fn train(dir:&Path,control:&Arc<TrainingControl>,events:&Sender<InstructionTrain
  let tok:Tokenizer=serde_json::from_slice(&read(&dir.join("tokenizer.json"),LIMIT)?).map_err(|e|e.to_string())?;tok.validate().map_err(|e|e.to_string())?;let th=tokenizer_fingerprint(&tok)?;
  let ib=read(&dir.join("instruction-manifest.json"),LIMIT)?;if hex::encode(Sha256::digest(&ib))!=m.instruction_sha256{return Err("instruction manifest hash mismatch".into())}let im:InstructionDatasetManifest=serde_json::from_slice(&ib).map_err(|e|e.to_string())?;
  let tr=load_supervised_split(dir.join("train.jsonl"),&m.train_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;let va=load_supervised_split(dir.join("validation.jsonl"),&m.validation_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;let te=load_supervised_split(dir.join("test.jsonl"),&m.test_sha256,&tok,SEQ,&im).map_err(|e|e.to_string())?;
- let source_bytes=read(&m.source.join("model.ckpt"),512*1024*1024)?;if hex::encode(Sha256::digest(&source_bytes))!=m.source_sha256{return Err("source checkpoint changed after SFT run creation".into())}let source_manifest=read(&m.source.join("dataset-manifest.json"),LIMIT)?;let source_hash=hex::encode(Sha256::digest(&source_manifest));let source=load_checkpoint(m.source.join("model.ckpt"),&th,&source_hash).map_err(|e|format!("source checkpoint no longer verifies: {e}"))?;
+ let source_manifest=read(&m.source.join("dataset-manifest.json"),LIMIT)?;let source_hash=hex::encode(Sha256::digest(&source_manifest));
+ let (source,source_checkpoint_path)=load_checkpoint_with_origin(m.source.join("model.ckpt"),&th,&source_hash).map_err(|e|format!("source checkpoint no longer verifies: {e}"))?;
+ let source_bytes=read(&source_checkpoint_path,512*1024*1024)?;if hex::encode(Sha256::digest(&source_bytes))!=m.source_sha256{return Err("source checkpoint changed after SFT run creation".into())}
  let ckpt=load_checkpoint(dir.join("model.ckpt"),&th,&m.instruction_sha256).map_err(|e|format!("SFT checkpoint verification failed: {e}"))?;if ckpt.model.config()!=source.model.config()||ckpt.progress.seed!=m.seed||ckpt.optimizer.config()!=&opt_config(m.max_steps)||ckpt.progress.optimizer_step>m.max_steps{return Err("SFT checkpoint/source configuration mismatch".into())}
  let hardware=crate::hardware::HardwareSnapshot::detect();
  let available_bytes=hardware.available_memory_mb.saturating_mul(1024*1024);
@@ -115,11 +118,11 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
  let test=load_supervised_split(dir.join("test.jsonl"),&m.test_sha256,&tok,SEQ,&dataset).map_err(|e|e.to_string())?;
  let source_run:serde_json::Value=serde_json::from_slice(&read(&m.source.join("run.json"),65536)?).map_err(|e|format!("source run manifest is invalid: {e}"))?;
  if source_run["status"]!="evaluated"{return Err("SFT source is no longer an evaluated pretraining candidate".into())}
- let source_checkpoint=read(&m.source.join("model.ckpt"),512*1024*1024)?;
- if hex::encode(Sha256::digest(&source_checkpoint))!=m.source_sha256{return Err("SFT source checkpoint changed after candidate evaluation".into())}
  let source_manifest=read(&m.source.join("dataset-manifest.json"),LIMIT)?;
  let source_hash=hex::encode(Sha256::digest(&source_manifest));
- let source_state=load_checkpoint(m.source.join("model.ckpt"),&th,&source_hash).map_err(|e|format!("SFT source checkpoint verification failed: {e}"))?;
+ let (source_state,source_checkpoint_path)=load_checkpoint_with_origin(m.source.join("model.ckpt"),&th,&source_hash).map_err(|e|format!("SFT source checkpoint verification failed: {e}"))?;
+ let source_checkpoint=read(&source_checkpoint_path,512*1024*1024)?;
+ if hex::encode(Sha256::digest(&source_checkpoint))!=m.source_sha256{return Err("SFT source checkpoint changed after candidate evaluation".into())}
  if source_state.model.config()!=state.model.config(){return Err("SFT candidate architecture no longer matches its source model".into())}
  let verified_validation=evaluate_instruction_corpus(&state.model,&validation)?;
  let verified_test=evaluate_instruction_corpus(&state.model,&test)?;
