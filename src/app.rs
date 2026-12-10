@@ -365,28 +365,33 @@ impl DragonApp {
             }
         }
         if let Some(profile_id) = self.assistant.active_personality_id().map(str::to_owned) {
+            // Keep only lightweight selector metadata here. Cloning full imported
+            // threads every frame duplicates potentially megabytes of conversation
+            // text and can exhaust memory on low-end machines.
             let imported_threads = self.assistant.personality_profiles().iter()
                 .find(|profile| profile.profile_id == profile_id)
-                .map(|profile| profile.conversation_threads.clone())
+                .map(|profile| profile.conversation_threads.iter()
+                    .map(|thread| (thread.thread_id.clone(), thread.thread_name.clone(), thread.turns.len()))
+                    .collect::<Vec<_>>())
                 .unwrap_or_default();
             if !imported_threads.is_empty() {
                 if self.selected_personality_thread_id.as_ref()
-                    .is_none_or(|selected| !imported_threads.iter().any(|thread| &thread.thread_id == selected)) {
+                    .is_none_or(|selected| !imported_threads.iter().any(|thread| &thread.0 == selected)) {
                     self.selected_personality_thread_id = None;
                 }
                 let selected_name = imported_threads.iter()
-                    .find(|thread| Some(thread.thread_id.as_str()) == self.selected_personality_thread_id.as_deref())
-                    .map(|thread| thread.thread_name.as_str())
+                    .find(|thread| Some(thread.0.as_str()) == self.selected_personality_thread_id.as_deref())
+                    .map(|thread| thread.1.as_str())
                     .unwrap_or("Choose an imported conversation");
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("assistant_imported_conversation")
                         .selected_text(selected_name)
                         .show_ui(ui, |ui| {
-                            for thread in &imported_threads {
+                            for (thread_id, thread_name, turn_count) in &imported_threads {
                                 ui.selectable_value(
                                     &mut self.selected_personality_thread_id,
-                                    Some(thread.thread_id.clone()),
-                                    format!("{} ({} messages)", thread.thread_name, thread.turns.len()),
+                                    Some(thread_id.clone()),
+                                    format!("{} ({} messages)", thread_name, turn_count),
                                 );
                             }
                         });
@@ -476,15 +481,18 @@ impl DragonApp {
 
             ui.add_space(8.0);
             ui.collapsing("Review dialogue examples for model training", |ui| {
+                // Copy only the small example list needed by this review panel.
+                // A full profile clone also copied every archived conversation thread
+                // on every UI frame, even while this collapsing panel was closed.
                 let active = self.assistant.personality_profiles().iter()
                     .find(|p| Some(p.profile_id.as_str()) == self.assistant.active_personality_id())
-                    .cloned();
-                if let Some(profile) = active {
-                    let approved = profile.conversation_examples.iter().filter(|example| example.training_approved).count();
-                    ui.label(format!("{} examples approved for SFT out of {} saved examples.", approved, profile.conversation_examples.len()));
+                    .map(|p| (p.name.clone(), p.contains_private_data, p.conversation_examples.clone()));
+                if let Some((profile_name, contains_private_data, conversation_examples)) = active {
+                    let approved = conversation_examples.iter().filter(|example| example.training_approved).count();
+                    ui.label(format!("{} examples approved for SFT out of {} saved examples.", approved, conversation_examples.len()));
                     let mut changes = Vec::new();
                     egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                        for (index, example) in profile.conversation_examples.iter().enumerate() {
+                        for (index, example) in conversation_examples.iter().enumerate() {
                             ui.group(|ui| {
                                 let mut enabled = example.training_approved;
                                 let approval_label = if enabled { "Approved" } else { "Review" };
@@ -519,11 +527,11 @@ impl DragonApp {
                                 match self.assistant.export_approved_personality_examples(&output) {
                                     Ok(count) => {
                                         self.sft_input_jsonl = output.display().to_string();
-                                        self.sft_json_source = format!("Dragon personality: {}", profile.name);
+                                        self.sft_json_source = format!("Dragon personality: {}", profile_name);
                                         self.sft_json_license = "User-provided conversation; verify usage rights before training".into();
                                         self.sft_json_preview = None;
                                         self.sft_training_approved = false;
-                                        self.sft_contains_private = profile.contains_private_data;
+                                        self.sft_contains_private = contains_private_data;
                                         self.sft_private_authorized = false;
                                         self.sft_output_dir = paths.data.join("datasets").join(format!("personality-sft-{}", uuid::Uuid::new_v4())).display().to_string();
                                         self.page = Page::Training;
@@ -535,7 +543,7 @@ impl DragonApp {
                             Err(error) => self.assistant.notice = Some(format!("Could not locate Dragon data directory: {error:#}")),
                         }
                     }
-                    if profile.contains_private_data {
+                    if contains_private_data {
                         ui.label("This profile contains private/personal data. Explicit training authorization is required in the SFT preparation screen.");
                     }
                 }
