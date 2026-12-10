@@ -163,6 +163,10 @@ pub fn promote_instruction_candidate(dir:impl AsRef<Path>,active:impl AsRef<Path
   fs::write(root.join("run.json.bak"),serde_json::to_vec(&backup).unwrap()).unwrap();
   fs::write(root.join("run.json"),b"{truncated").unwrap();
   assert_eq!(manifest(&root).unwrap().status,"interrupted");
+  let next=Manifest{status:"running".into(),..backup};
+  write(&root.join("run.json"),&serde_json::to_vec(&next).unwrap()).unwrap();
+  assert_eq!(manifest(&root).unwrap().status,"running");
+  assert!(!root.join("run.json.bak").exists());
   let _=fs::remove_dir_all(root);
  }
  #[test]fn full_sft_run_evaluates_candidate_and_promotes_with_rollback_contract(){
