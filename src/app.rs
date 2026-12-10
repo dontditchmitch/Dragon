@@ -1209,7 +1209,7 @@ impl DragonApp {
             ui.vertical_centered(|ui| {
                 ui.add_space(16.0);
                 ui.heading(if hovering { "Release to add training data" } else { "Drag & drop training data here" });
-                ui.label("Text: .txt, .md, .csv and folders");
+                ui.label("Text: .txt, .md, .csv, .tsv and folders");
                 ui.label("Structured: .json, .jsonl, .txt and .md conversations, Q&A, or reference material");
                 ui.label("Imports stay local. Dragon previews and checks data before any training begins.");
                 ui.add_space(16.0);
