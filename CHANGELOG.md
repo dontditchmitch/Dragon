@@ -1,7 +1,11 @@
-## Unreleased
+## Unreleased — Dragon 0.4.1
 - Add structured CSV and TSV corpus intake to the local dataset preparation path. Delimited rows are parsed incrementally (one row at a time), support quoted fields, escaped quotes, embedded delimiters, multiline quoted values, and CRLF line endings; column headers are retained as field labels in prepared records.
 - Add regression coverage for CSV quoting/multiline fields, TSV delimiters, and unterminated quoted fields. This is an incremental parser improvement; end-to-end large-file streaming and bounded-memory split writing remain outstanding and are not claimed as complete.
 - Update the dataset drag-and-drop guidance to list TSV alongside the supported text and CSV inputs.
+
+- Correct Rust escape literals in the incremental CSV/TSV parser and regression tests so the source compiles and CRLF/tab/newline test inputs exercise actual control characters.
+- Enforce the maximum delimited-record size across the entire row rather than resetting the byte counter at each column delimiter; escaped quote bytes are included in the limit.
+- Document the unreleased 0.4.1 status, current ingestion limitations, and outstanding release gates.
 
 ## [0.4.0]
 - First native local-first Dragon assistant release line: desktop application, local conversation and memory storage, model management, and modular assistant workflows.
@@ -9,7 +13,6 @@
 - Added JSON/JSONL character and conversation import, personality/lore organization, resumable conversation continuity, and guided knowledge/training preparation.
 - Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
 
-## Unreleased
 - Reworked the Assistant into a conversation-first workspace with a compact personality/import sidebar, model readiness, a centered message history, a persistent composer, Enter-to-send and Shift+Enter newline behavior, and a fresh-chat action that preserves existing conversation history.
 - Moved personality learning review into a secondary expandable area so everyday chat remains the primary interaction; kept explicit approval and the no-automatic-weight-training safeguard.
 
@@ -33,18 +36,15 @@
 - Moved custom JSON field mapping and provenance editing into collapsed advanced options; retained explicit authorization for private/personal data.
 - Kept training preparation and model changes behind separate review and approval steps.
 
-## Unreleased
 - Redesigned the primary workspace navigation around Home, Assistant, Knowledge & Learning, Models, and Activity & Health.
 - Moved secondary and incomplete capabilities into a collapsed Advanced section to reduce first-run complexity.
 - Added Home actions for starting a conversation and adding knowledge, plus a concise model/memory/system status summary.
 - Added a background activity summary for imports, dataset preparation, and model training.
 - Preserved existing backend workflows and settings while making everyday assistant use the primary path.
 
-## Unreleased
 - Fix an immediate memory spike while previewing imported character archives by borrowing profile data during UI rendering and cloning it only after explicit import.
 
 
-## Unreleased
 - Fix all `PersonalityProfile` initializers for the expanded imported-thread and lorebook fields so Windows and Linux builds compile.
 - Import linked Perchance/Dexie lorebook entries alongside character profiles and complete conversations. Dragon retains compact lore text and triggers, drops source embedding caches, links entries through each thread's loreBookId, and supplies lore to the selected personality as untrusted reference notes rather than executable instructions.
 - Preserve complete imported character conversations separately from bounded SFT examples. The Assistant can open and continue a selected imported thread; the local SQLite copy is created once and reused on subsequent opens. Legacy personality profile files remain readable.

@@ -1,6 +1,6 @@
-# Dragon 0.4.0
+# Dragon 0.4.1 (in development)
 
-Dragon is a portable, local-first Rust desktop assistant with a native CPU language-model research and training stack. The application provides local conversation and personality data, dataset preparation, pretraining and supervised fine-tuning workflows, diagnostics, backups, and signed update foundations.
+Dragon 0.4.1 is an **unreleased development target**. This branch is still under active implementation and is not a stable release. Dragon is a portable, local-first Rust desktop assistant with a native CPU language-model research and training stack. The release gate and current verified/unfinished capabilities are tracked in [the 0.4.1 implementation status](docs/0.4.1-STATUS.md).
 
 ## Current capabilities
 
@@ -82,7 +82,7 @@ See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Dataset preparation
 
-The Training page supports local text/Markdown and structured CSV/TSV corpus preparation (quoted fields, escaped quotes, and multiline values), plus a separate provenance-tracked instruction/SFT workflow. CSV/TSV rows are parsed incrementally, although prepared split records are still accumulated before writing; this is not yet a fully bounded-memory end-to-end pipeline. Both require explicit handling of private data, retain local integrity-checked artifacts, and require evaluation and explicit candidate promotion. See [local dataset preparation](docs/DATASET-PREPARATION.md), [instruction tuning](docs/INSTRUCTION-TUNING.md), and the [Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md).
+The Training page currently accepts local text/Markdown and structured CSV/TSV corpus inputs. CSV/TSV parsing is row-at-a-time and supports quoted fields, escaped quotes, embedded delimiters, multiline values, and CRLF. The current preparation implementation still accumulates train/validation/test split records before writing, so it is **not yet a bounded-memory end-to-end pipeline**. JSON/JSONL import also has whole-file limits. See [dataset preparation](docs/DATASET-PREPARATION.md) and [0.4.1 status](docs/0.4.1-STATUS.md) for verified behavior and remaining work. Both require explicit handling of private data, retain local integrity-checked artifacts, and require evaluation and explicit candidate promotion. See [local dataset preparation](docs/DATASET-PREPARATION.md), [instruction tuning](docs/INSTRUCTION-TUNING.md), and the [Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md).
 
 ## Assistant foundation
 
