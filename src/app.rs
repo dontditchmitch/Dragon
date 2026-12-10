@@ -3,7 +3,7 @@ use crate::{
     core::Identity, hardware::HardwareSnapshot, memory::Database,
     network::NodeState, peer_security::PeerSecurity,
     update_service::{UpdateService, UpdateStatus},
-    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, JsonFieldMapping, JsonDatasetPreview, preview_json_dataset},
+    intelligence::{prepare_dataset, evaluate_prepared_dataset, collect_supported_text_files, DatasetPrepareRequest, TrainingMetrics, JsonFieldMapping, JsonDatasetPreview, preview_json_dataset, assess_instruction_dataset},
     intelligence::training_service::{find_resumable_runs, promote_candidate, TrainingEvent, TrainingJob, TrainingJobConfig, TrainingRunInfo},
     intelligence::{InstructionTrainingEvent, InstructionTrainingJob, InstructionTrainingJobConfig, promote_instruction_candidate},
 };
@@ -642,7 +642,7 @@ impl DragonApp {
         let Some(receiver) = &self.sft_prepare_job else { return };
         match receiver.try_recv() {
             Ok(status) => {
-                if status.starts_with("Prepared ") { self.sft_dataset_dir = self.sft_output_dir.clone(); self.sft_training_approved = false; }
+                if status.starts_with("READINESS_") { self.sft_dataset_dir = self.sft_output_dir.clone(); self.sft_training_approved = false; }
                 self.sft_prepare_status = Some(status);
                 self.sft_prepare_job = None;
             }
@@ -882,9 +882,32 @@ impl DragonApp {
                 })).map_err(|_| "document preparation encountered an unexpected panic".to_owned())
                     .and_then(|result| result);
                 let message = match prepared {
-                    Ok(summary) => format!("Prepared {} examples (train {}, validation {}, test {}). Manifest: {}",
-                        summary.records_total, summary.records_train, summary.records_validation,
-                        summary.records_test, summary.manifest_path.display()),
+                    Ok(summary) => match assess_instruction_dataset(&output_dir) {
+                        Ok(report) => {
+                            let state = match report.status {
+                                crate::intelligence::InstructionReadinessStatus::Ready => "READY",
+                                crate::intelligence::InstructionReadinessStatus::Warnings => "WARNINGS",
+                                crate::intelligence::InstructionReadinessStatus::Blocked => "BLOCKED",
+                            };
+                            let mut details = format!(
+                                "READINESS_{state}: {} unique examples — train {}, validation {}, test {}; {} independent sources. Manifest: {}",
+                                report.records_total, report.records_train, report.records_validation,
+                                report.records_test, report.distinct_sources, summary.manifest_path.display()
+                            );
+                            if !report.checks_passed.is_empty() {
+                                details.push_str(&format!("\nPassed: {}", report.checks_passed.join(" ")));
+                            }
+                            if !report.warnings.is_empty() {
+                                details.push_str(&format!("\nWarnings: {}", report.warnings.join(" ")));
+                            }
+                            if !report.blockers.is_empty() {
+                                details.push_str(&format!("\nBlockers: {}", report.blockers.join(" ")));
+                            }
+                            details.push_str("\nSFT also requires an evaluated starting model; model/tokenizer compatibility is checked again when training starts.");
+                            details
+                        }
+                        Err(error) => format!("READINESS_BLOCKED: Dataset was prepared, but readiness verification failed: {error}. Re-prepare or repair the dataset before training."),
+                    },
                     Err(error) => format!("Instruction dataset preparation failed: {error}"),
                 };
                 let _ = sender.send(message);
@@ -902,14 +925,31 @@ impl DragonApp {
                 .desired_width(f32::INFINITY).text("Importing and preparing document — working…"));
         }
         if let Some(status) = &self.sft_prepare_status {
-            ui.label(status);
-            if status.starts_with("Prepared ") && !self.sft_training_approved {
-                if ui.button("Yes — train on this validated instruction dataset").clicked() {
+            if status.starts_with("READINESS_BLOCKED:") {
+                ui.colored_label(egui::Color32::from_rgb(210, 90, 75), status);
+                ui.label("Training approval is disabled until the blockers are corrected and the dataset is prepared again.");
+            } else if status.starts_with("READINESS_WARNINGS:") {
+                ui.colored_label(egui::Color32::YELLOW, status);
+                if !self.sft_training_approved
+                    && ui.button("Review warnings and approve this dataset for SFT").clicked()
+                {
                     self.sft_training_approved = true;
-                    self.sft_status = "Instruction dataset approved. Start SFT is now enabled.".into();
+                    self.sft_status = "Dataset approved with warnings. SFT will still verify the selected starting model and tokenizer before creating a run.".into();
+                } else if self.sft_training_approved {
+                    ui.label("Dataset approved with warnings. Model compatibility is checked again when SFT starts.");
                 }
-            } else if status.starts_with("Prepared ") && self.sft_training_approved {
-                ui.label("Instruction dataset approved for supervised fine-tuning.");
+            } else if status.starts_with("READINESS_READY:") {
+                ui.colored_label(egui::Color32::from_rgb(90, 180, 120), status);
+                if !self.sft_training_approved
+                    && ui.button("Approve validated dataset for SFT").clicked()
+                {
+                    self.sft_training_approved = true;
+                    self.sft_status = "Dataset approved. SFT will verify the selected starting model and tokenizer before creating a run.".into();
+                } else if self.sft_training_approved {
+                    ui.label("Dataset approved for supervised fine-tuning.");
+                }
+            } else {
+                ui.label(status);
             }
         }
         ui.label("The resulting directory is selected as the SFT dataset after preparation completes.");        ui.label("Starting model — select an evaluated Dragon pretraining run:");
