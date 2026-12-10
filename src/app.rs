@@ -514,7 +514,7 @@ impl DragonApp {
                             self.assistant.notice = Some(format!("Could not update training approval: {error:#}"));
                         }
                     }
-                    let distinct_threads = profile.conversation_examples.iter()
+                    let distinct_threads = conversation_examples.iter()
                         .filter(|example| example.training_approved)
                         .map(|example| example.thread_id.as_str())
                         .collect::<std::collections::BTreeSet<_>>().len();
