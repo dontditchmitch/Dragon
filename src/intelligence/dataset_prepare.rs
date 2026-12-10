@@ -4,7 +4,7 @@
 //! tokenizer sees training text only; validation and test text never influence
 //! its learned merge table. Prepared artifacts are local files, not Git assets.
 use super::{
-    dataset::{split_for_source, ConversationExample, DatasetManifest, DatasetSource, DatasetSplit},
+    dataset::{split_for_source, ConversationExample, DatasetArtifact, DatasetManifest, DatasetSource, DatasetSplit},
     token_corpus::{write_token_corpus, TokenCorpusError},
     Tokenizer, TokenizerError,
 };
@@ -81,7 +81,9 @@ pub fn prepare_approved_conversations(
         return Err(PreparationError::Invalid("language and license metadata are required"));
     }
     let mut partitions: [Vec<String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut seen: [HashSet<String>; 3] = [HashSet::new(), HashSet::new(), HashSet::new()];
+    // Global deduplication prevents identical conversations crossing splits.
+    let mut seen = HashSet::<String>::new();
+    let mut approved_examples = Vec::<ConversationExample>::new();
     for example in examples {
         if !example.approved_for_training { continue; }
         super::dataset::validate_example(example).map_err(|_| PreparationError::Invalid("conversation example failed validation"))?;
@@ -91,15 +93,20 @@ pub fn prepare_approved_conversations(
             DatasetSplit::Train => 0, DatasetSplit::Validation => 1, DatasetSplit::Test => 2,
         };
         let fingerprint = sha256_bytes(rendered.as_bytes());
-        if seen[index].insert(fingerprint) { partitions[index].push(rendered); }
+        if seen.insert(fingerprint) {
+            partitions[index].push(rendered);
+            approved_examples.push(example.clone());
+        }
     }
-    if partitions[0].is_empty() { return Err(PreparationError::Invalid("no approved training examples after filtering")); }
+    if partitions[0].is_empty() || partitions[1].is_empty() || partitions[2].is_empty() {
+        return Err(PreparationError::Invalid("approved data must produce non-empty train, validation, and test splits; add diverse source conversations or change the split seed"));
+    }
     let tokenizer = Tokenizer::train(partitions[0].iter().map(String::as_str), config.vocabulary_size, config.minimum_pair_frequency)?;
     tokenizer.validate()?;
     fs::create_dir_all(&config.output_dir)?;
     let tokenizer_path = config.output_dir.join("tokenizer.json");
     let tokenizer_bytes = serde_json::to_vec_pretty(&tokenizer)?;
-    fs::write(&tokenizer_path, &tokenizer_bytes)?;
+    write_atomic(&tokenizer_path, &tokenizer_bytes)?;
     let training_corpus_path = config.output_dir.join("train.tokens");
     let validation_corpus_path = config.output_dir.join("validation.tokens");
     let test_corpus_path = config.output_dir.join("test.tokens");
@@ -121,19 +128,60 @@ pub fn prepare_approved_conversations(
         id, path: "approved-conversations.jsonl".into(), license: config.license.clone(),
         language: config.language.clone(), sha256: hex::encode(hash.finalize()), records,
     }).collect();
+    // Preserve the exact approved examples used to create this dataset.
+    let approved_path = config.output_dir.join("approved-conversations.jsonl");
+    let mut approved_bytes = Vec::new();
+    for example in &approved_examples {
+        serde_json::to_writer(&mut approved_bytes, example)?;
+        approved_bytes.push(b'\n');
+    }
+    write_atomic(&approved_path, &approved_bytes)?;
+
+    let artifact_paths = [
+        tokenizer_path.clone(), training_corpus_path.clone(),
+        validation_corpus_path.clone(), test_corpus_path.clone(), approved_path.clone(),
+    ];
+    let mut artifacts = Vec::with_capacity(artifact_paths.len());
+    for path in artifact_paths {
+        let bytes = fs::read(&path)?;
+        artifacts.push(DatasetArtifact {
+            path: path.file_name().and_then(|v| v.to_str()).unwrap_or("artifact").to_owned(),
+            sha256: sha256_bytes(&bytes),
+            bytes: bytes.len() as u64,
+        });
+    }
     let manifest = DatasetManifest {
-        format_version: 1, created_utc: chrono::Utc::now().to_rfc3339(),
+        format_version: 2, created_utc: chrono::Utc::now().to_rfc3339(),
         split_seed: config.split_seed, train_records: partitions[0].len() as u64,
         validation_records: partitions[1].len() as u64, test_records: partitions[2].len() as u64,
-        sources,
+        sources, artifacts,
     };
     let manifest_path = config.output_dir.join("dataset-manifest.json");
-    fs::write(manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+    // The manifest is published last; its presence means all artifacts exist.
+    write_atomic(&manifest_path, &serde_json::to_vec_pretty(&manifest)?);
     let _token_counts = (train_count, validation_count, test_count);
     let tokenizer_sha256 = sha256_bytes(&tokenizer_bytes);
     Ok(PreparedDataset { manifest, tokenizer_path, training_corpus_path, validation_corpus_path, test_corpus_path, tokenizer_sha256 })
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PreparationError> {
+    use std::io::Write;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_nanos();
+    let temp = path.with_file_name(format!(".{}.{}.{}.tmp",
+        path.file_name().and_then(|v| v.to_str()).unwrap_or("dataset"),
+        std::process::id(), nonce));
+    let result = (|| -> Result<(), PreparationError> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if path.exists() { fs::remove_file(path)?; }
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result
+}
 
 #[cfg(test)]
 mod tests {
