@@ -370,15 +370,20 @@ impl DragonApp {
                 }
                 ui.add_space(8.0);
                 ui.label("PERSONALITY");
-                let profiles = self.assistant.personality_profiles().to_vec();
+                // Copy only selector labels/IDs. Cloning complete profiles here also
+                // clones every imported conversation and lore entry on every UI frame,
+                // which can exhaust memory when a large character archive is loaded.
+                let profiles = self.assistant.personality_profiles().iter()
+                    .map(|profile| (profile.profile_id.clone(), profile.name.clone()))
+                    .collect::<Vec<_>>();
                 let mut selected = self.assistant.active_personality_id().map(str::to_owned);
                 egui::ComboBox::from_id_salt("assistant_personality_profile")
                     .selected_text(self.assistant.active_personality_name().unwrap_or("Dragon default"))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut selected, None, "Dragon default");
-                        for profile in &profiles {
-                            ui.selectable_value(&mut selected, Some(profile.profile_id.clone()), &profile.name);
+                        for (profile_id, profile_name) in &profiles {
+                            ui.selectable_value(&mut selected, Some(profile_id.clone()), profile_name);
                         }
                     });
                 if selected.as_deref() != self.assistant.active_personality_id() {
@@ -436,7 +441,9 @@ impl DragonApp {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_min_width((available.x - 230.0).max(240.0));
-                ui.set_max_width(f32::INFINITY);
+                // Keep egui layout bounds finite; an infinite max width can
+                // destabilize layout calculations on some renderer/platform builds.
+                ui.set_max_width(available.x.max(1.0));
                 ui.horizontal(|ui| {
                     ui.heading(self.assistant.active_personality_name().unwrap_or("New conversation"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
