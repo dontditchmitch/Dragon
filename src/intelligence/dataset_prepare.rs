@@ -164,6 +164,34 @@ pub fn prepare_approved_conversations(
     Ok(PreparedDataset { manifest, tokenizer_path, training_corpus_path, validation_corpus_path, test_corpus_path, tokenizer_sha256 })
 }
 
+/// Verify every generated artifact against the hashes and sizes recorded in the manifest.
+pub fn verify_prepared_conversations(output_dir: impl AsRef<Path>) -> Result<DatasetManifest, PreparationError> {
+    let output_dir = output_dir.as_ref();
+    let manifest_path = output_dir.join("dataset-manifest.json");
+    let manifest_bytes = fs::read(&manifest_path)?;
+    if manifest_bytes.len() > 4 * 1024 * 1024 {
+        return Err(PreparationError::Invalid("dataset manifest exceeds the 4 MiB verification limit"));
+    }
+    let manifest: DatasetManifest = serde_json::from_slice(&manifest_bytes)?;
+    if manifest.format_version != 2 {
+        return Err(PreparationError::Invalid("unsupported dataset manifest version"));
+    }
+    if manifest.artifacts.is_empty() {
+        return Err(PreparationError::Invalid("manifest does not contain artifact integrity records"));
+    }
+    for artifact in &manifest.artifacts {
+        let relative = Path::new(&artifact.path);
+        if relative.components().count() != 1 || relative.file_name().is_none() {
+            return Err(PreparationError::Invalid("manifest contains an unsafe artifact path"));
+        }
+        let bytes = fs::read(output_dir.join(relative))?;
+        if bytes.len() as u64 != artifact.bytes || sha256_bytes(&bytes) != artifact.sha256 {
+            return Err(PreparationError::Invalid("prepared artifact size or SHA-256 does not match manifest"));
+        }
+    }
+    Ok(manifest)
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PreparationError> {
     use std::io::Write;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -213,12 +241,15 @@ mod tests {
         assert_eq!(prepared.manifest.sources.len(), 1);
         assert_eq!(prepared.manifest.sources[0].records, 1);
         assert!(root.join("approved-conversations.jsonl").is_file());
+        assert_eq!(verify_prepared_conversations(&root).unwrap().artifacts.len(), 5);
         assert_eq!(prepared.manifest.artifacts.len(), 5);
         for artifact in &prepared.manifest.artifacts {
             let bytes = fs::read(root.join(&artifact.path)).unwrap();
             assert_eq!(artifact.bytes, bytes.len() as u64);
             assert_eq!(artifact.sha256, sha256_bytes(&bytes));
         }
+        fs::write(root.join("train.tokens"), b"tampered").unwrap();
+        assert!(verify_prepared_conversations(&root).is_err());
         assert!(TokenCorpusError::InvalidFormat("unused").to_string().contains("unused"));
         let corpus = super::super::token_corpus::TokenCorpus::open(&prepared.training_corpus_path).unwrap();
         assert!(corpus.token_count() > 0);
