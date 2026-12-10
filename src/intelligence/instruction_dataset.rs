@@ -270,8 +270,8 @@ pub fn prepare_instruction_dataset(
         while read_bounded_line(&mut reader, &mut line)? {
             line_number += 1;
             input_hasher.update(&line);
-            let trimmed = line.strip_suffix(b"\\n").unwrap_or(&line);
-            let trimmed = trimmed.strip_suffix(b"\\r").unwrap_or(trimmed);
+            let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
             if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
             if unique_count >= MAX_RECORDS {
                 return Err(format!("instruction dataset exceeds the {MAX_RECORDS}-record limit"));
@@ -279,7 +279,7 @@ pub fn prepare_instruction_dataset(
             let example: InstructionExample = serde_json::from_slice(trimmed)
                 .map_err(|e| format!("invalid instruction record {line_number}: {e}"))?;
             validate_instruction_example(&example, line_number, request.private_data_authorized)?;
-            let pair = format!("{}\\0{}", example.instruction.trim(), example.response.trim());
+            let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
             if !unique_pairs.insert(sha256_bytes(pair.as_bytes())) { continue; }
             sources.insert(example.source_id.clone());
             unique_count += 1;
@@ -312,18 +312,18 @@ pub fn prepare_instruction_dataset(
         while read_bounded_line(&mut reader, &mut line)? {
             second_line_number += 1;
             second_input_hasher.update(&line);
-            let trimmed = line.strip_suffix(b"\\n").unwrap_or(&line);
-            let trimmed = trimmed.strip_suffix(b"\\r").unwrap_or(trimmed);
+            let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
             if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
             let example: InstructionExample = serde_json::from_slice(trimmed)
                 .map_err(|e| format!("invalid instruction record {second_line_number}: {e}"))?;
             validate_instruction_example(&example, second_line_number, request.private_data_authorized)?;
-            let pair = format!("{}\\0{}", example.instruction.trim(), example.response.trim());
+            let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
             if !second_pass_unique.insert(sha256_bytes(pair.as_bytes())) { continue; }
             let bucket = source_bucket(&example.source_id);
             let split = if bucket < 80 { 0 } else if bucket < 90 { 1 } else { 2 };
             let mut serialized = serde_json::to_vec(&example).map_err(|e| e.to_string())?;
-            serialized.push(b'\\n');
+            serialized.push(b'\n');
             writers[split].write_record(&serialized)?;
         }
         if second_pass_unique.len() != unique_count || hex::encode(second_input_hasher.finalize()) != input_hash {
@@ -626,7 +626,7 @@ mod tests {
                 contains_private_data: false,
             }).unwrap()
         }).collect::<Vec<_>>();
-        fs::write(&input, lines.join("\\n")).unwrap();
+        fs::write(&input, lines.join("\n")).unwrap();
         let output = root.join("prepared");
         fs::create_dir_all(&output).unwrap();
         fs::write(output.join("train.jsonl"), "previous-train").unwrap();
