@@ -13,6 +13,7 @@ pub mod local_dataset;
 pub mod json_dataset;
 pub mod personality_data;
 pub mod training_profile;
+pub mod training_control;
 pub mod model;
 pub mod model_config;
 pub mod inference;
