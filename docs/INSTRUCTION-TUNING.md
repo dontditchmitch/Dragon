@@ -36,7 +36,7 @@ The encoder returns shifted `input_ids` and `target_ids` plus an aligned `loss_m
 
 ## Integrated SFT lifecycle
 
-The Training page now includes a separate SFT workflow. Select an evaluated Dragon pretraining run and a prepared instruction dataset directory. Dragon verifies the source tokenizer/checkpoint and each instruction split hash, copies the supervised dataset into a distinct local SFT run, initializes candidate weights from the source model, and starts a fresh optimizer. The source run is never modified.
+Model Workshop → Training now includes a separate SFT workflow. Select an evaluated Dragon pretraining run and a prepared instruction dataset directory. Dragon verifies the source tokenizer/checkpoint and each instruction split hash, copies the supervised dataset into a distinct local SFT run, initializes candidate weights from the source model, and starts a fresh optimizer. The source run is never modified.
 
 SFT checkpoints persist candidate weights, AdamW moments, optimizer step, sequence cursor, tokenizer fingerprint, and instruction-manifest fingerprint. Pause/stop are cooperative between optimizer steps; a stopped run can be resumed by entering its SFT run directory. Validation loss is response-only and periodically sampled; final validation and held-out test loss are evaluated before a run is marked eligible. Promotion requires an explicit action, verifies the staged native model, and preserves the previous active model as a rollback backup.
 
@@ -44,7 +44,7 @@ SFT artifacts remain local under `data/models/sft-runs`; datasets and weights ar
 
 ## Training and promotion workflow
 
-1. Prepare the instruction JSONL file in the Training page. Each record must include `instruction`, `response`, `source_id`, `source`, and `license`. Dragon enforces source-isolated deterministic splits and requires explicit authorization for private examples.
+1. Prepare the instruction JSONL file in the Model Workshop → Training. Each record must include `instruction`, `response`, `source_id`, `source`, and `license`. Dragon enforces source-isolated deterministic splits and requires explicit authorization for private examples.
 2. Select an evaluated pretraining run and the prepared instruction dataset. Dragon verifies the source tokenizer/checkpoint and split hashes, then creates a separate SFT run initialized from the source model with a fresh optimizer. The pretraining run remains unchanged.
 3. Monitor, pause, stop, or resume the SFT run. Checkpoints retain candidate weights, optimizer moments, step/cursor state, and tokenizer/dataset fingerprints.
 4. Dragon evaluates response-only validation loss and held-out test loss. Promotion is an explicit action that validates the staged native model and preserves the previous active model as a rollback backup.
