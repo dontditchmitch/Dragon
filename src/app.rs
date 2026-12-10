@@ -351,35 +351,23 @@ impl DragonApp {
     }
 
     fn assistant_page(&mut self, ui: &mut egui::Ui) {
-        // Conversation-first workspace: keep model and personality controls secondary.
+        // ChatGPT-style conversation workspace: one centered transcript, a compact
+        // toolbar, and a composer anchored below the scrolling conversation.
         let busy = self.assistant.is_busy();
         let stopping = self.assistant.is_cancelling();
-        let available = ui.available_size();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_min_width(190.0);
-                ui.set_max_width(210.0);
+        let profiles = self.assistant.personality_profiles().iter()
+            .map(|profile| (profile.profile_id.clone(), profile.name.clone()))
+            .collect::<Vec<_>>();
+        let mut selected = self.assistant.active_personality_id().map(str::to_owned);
+
+        ui.vertical(|ui| {
+            // Compact conversation toolbar.
+            ui.horizontal(|ui| {
                 ui.heading("Dragon");
-                ui.label(if busy { "● Responding" } else if self.assistant.model_name().starts_with("none") { "○ Model unavailable" } else { "● Ready" });
                 ui.separator();
-                if ui.add_sized([ui.available_width(), 34.0], egui::Button::new("＋  New chat")).clicked() {
-                    match self.assistant.start_new_conversation(&self.database) {
-                        Ok(()) => self.assistant.notice = None,
-                        Err(error) => self.assistant.notice = Some(format!("Could not start a new conversation: {error:#}")),
-                    }
-                }
-                ui.add_space(8.0);
-                ui.label("PERSONALITY");
-                // Copy only selector labels/IDs. Cloning complete profiles here also
-                // clones every imported conversation and lore entry on every UI frame,
-                // which can exhaust memory when a large character archive is loaded.
-                let profiles = self.assistant.personality_profiles().iter()
-                    .map(|profile| (profile.profile_id.clone(), profile.name.clone()))
-                    .collect::<Vec<_>>();
-                let mut selected = self.assistant.active_personality_id().map(str::to_owned);
                 egui::ComboBox::from_id_salt("assistant_personality_profile")
                     .selected_text(self.assistant.active_personality_name().unwrap_or("Dragon default"))
-                    .width(ui.available_width())
+                    .width(180.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut selected, None, "Dragon default");
                         for (profile_id, profile_name) in &profiles {
@@ -396,22 +384,40 @@ impl DragonApp {
                                 self.assistant.notice = Some("Personality changed for this session but could not be saved.".into());
                             }
                         }
+                        self.selected_personality_thread_id = None;
                     }
                 }
-                if let Some(profile_id) = self.assistant.active_personality_id().map(str::to_owned) {
-                    let threads = self.assistant.personality_profiles().iter()
-                        .find(|profile| profile.profile_id == profile_id)
-                        .map(|profile| profile.conversation_threads.iter()
-                            .map(|thread| (thread.thread_id.clone(), thread.thread_name.clone(), thread.turns.len()))
-                            .collect::<Vec<_>>()).unwrap_or_default();
-                    if !threads.is_empty() {
-                        ui.add_space(8.0);
-                        ui.label("IMPORTED CHATS");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("＋ New chat").clicked() {
+                        match self.assistant.start_new_conversation(&self.database) {
+                            Ok(()) => {
+                                self.assistant.notice = None;
+                                self.selected_personality_thread_id = None;
+                            }
+                            Err(error) => self.assistant.notice = Some(format!("Could not start a new conversation: {error:#}")),
+                        }
+                    }
+                    ui.label(if busy { "● Responding" } else if self.assistant.model_name().starts_with("none") { "○ No model" } else { "● Ready" });
+                });
+            });
+            ui.separator();
+
+            // Imported conversation history remains available without occupying
+            // permanent screen space in the normal chat experience.
+            if let Some(profile_id) = self.assistant.active_personality_id().map(str::to_owned) {
+                let threads = self.assistant.personality_profiles().iter()
+                    .find(|profile| profile.profile_id == profile_id)
+                    .map(|profile| profile.conversation_threads.iter()
+                        .map(|thread| (thread.thread_id.clone(), thread.thread_name.clone(), thread.turns.len()))
+                        .collect::<Vec<_>>()).unwrap_or_default();
+                if !threads.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label("Imported conversation");
                         egui::ComboBox::from_id_salt("assistant_imported_conversation")
                             .selected_text(self.selected_personality_thread_id.as_ref()
                                 .and_then(|id| threads.iter().find(|thread| &thread.0 == id))
-                                .map(|thread| thread.1.as_str()).unwrap_or("Choose a conversation"))
-                            .width(ui.available_width())
+                                .map(|thread| thread.1.as_str()).unwrap_or("Choose a chat…"))
+                            .width(240.0)
                             .show_ui(ui, |ui| {
                                 for (id, name, count) in &threads {
                                     ui.selectable_value(&mut self.selected_personality_thread_id, Some(id.clone()),
@@ -419,61 +425,43 @@ impl DragonApp {
                                 }
                             });
                         if ui.add_enabled(!busy && self.selected_personality_thread_id.is_some(),
-                            egui::Button::new("Continue imported chat")).clicked() {
+                            egui::Button::new("Continue")).clicked() {
                             if let Some(thread_id) = self.selected_personality_thread_id.as_deref() {
                                 if let Err(error) = self.assistant.open_personality_thread(&self.database, &profile_id, thread_id) {
                                     self.assistant.notice = Some(format!("Could not open imported conversation: {error:#}"));
                                 }
                             }
                         }
-                    }
-                }
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label("MODEL");
-                ui.label(self.assistant.model_name());
-                ui.add_space(6.0);
-                ui.label("Your conversations and imported knowledge stay on this device.");
-                ui.add_space(8.0);
-                if ui.button("Knowledge & Learning").clicked() { self.page = Page::Training; }
-                if ui.button("Model settings").clicked() { self.page = Page::Models; }
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.set_min_width((available.x - 230.0).max(240.0));
-                // Keep egui layout bounds finite; an infinite max width can
-                // destabilize layout calculations on some renderer/platform builds.
-                ui.set_max_width(available.x.max(1.0));
-                ui.horizontal(|ui| {
-                    ui.heading(self.assistant.active_personality_name().unwrap_or("New conversation"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(if busy { "Generating…" } else { "Local conversation" });
                     });
-                });
-                ui.separator();
-                let composer_height = 112.0;
-                let history_height = (ui.available_height() - composer_height - 20.0).max(100.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("dragon_chat_history")
-                    .max_height(history_height)
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.add_space(8.0);
+                    ui.separator();
+                }
+            }
+
+            // The transcript takes all remaining vertical space and scrolls
+            // independently; message width is constrained for comfortable reading.
+            let composer_reserve = 150.0;
+            let history_height = (ui.available_height() - composer_reserve).max(100.0);
+            egui::ScrollArea::vertical()
+                .id_salt("dragon_chat_history")
+                .max_height(history_height)
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.set_max_width(820.0);
+                        ui.add_space(18.0);
                         if self.assistant.messages.is_empty() && !busy {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(55.0);
-                                ui.heading("What can I help with?");
-                                ui.label("Ask Dragon a question, continue an imported conversation, or add knowledge.");
-                                ui.add_space(20.0);
-                            });
+                            ui.add_space((history_height * 0.18).max(24.0));
+                            ui.heading("What can I help with?");
+                            ui.label("Ask Dragon anything, or continue one of your imported conversations.");
+                            ui.add_space(24.0);
                         }
                         for message in &self.assistant.messages {
                             match message.role {
                                 crate::assistant::ChatRole::User => {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                         egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color)
-                                            .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                                            .inner_margin(egui::Margin::symmetric(16.0, 12.0))
                                             .show(ui, |ui| {
                                                 ui.set_max_width(ui.available_width().min(620.0));
                                                 ui.label(&message.content);
@@ -482,82 +470,88 @@ impl DragonApp {
                                 }
                                 crate::assistant::ChatRole::Assistant => {
                                     ui.horizontal(|ui| { ui.strong("Dragon"); });
-                                    egui::Frame::default().inner_margin(egui::Margin::symmetric(12.0, 5.0))
-                                        .show(ui, |ui| {
-                                            ui.set_max_width(ui.available_width().min(760.0));
-                                            ui.label(&message.content);
-                                        });
+                                    ui.add_space(3.0);
+                                    ui.label(&message.content);
                                 }
                                 crate::assistant::ChatRole::System => {}
                             }
-                            ui.add_space(10.0);
+                            ui.add_space(18.0);
                         }
                         if busy {
+                            ui.horizontal(|ui| { ui.strong("Dragon"); });
                             let partial = self.assistant.streaming_reply();
-                            ui.strong("Dragon");
-                            if partial.is_empty() {
-                                ui.label(if stopping { "Stopping…" } else { "Thinking…" });
-                            } else {
-                                ui.label(partial);
-                            }
+                            ui.label(if partial.is_empty() {
+                                if stopping { "Stopping…".to_owned() } else { "Thinking…".to_owned() }
+                            } else { partial });
                         }
                     });
-                if let Some(notice) = &self.assistant.notice {
-                    ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice);
-                }
-                ui.add_space(6.0);
-                egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let input_width = (ui.available_width() - 90.0).max(120.0);
-                        let response = ui.add_sized([input_width, 66.0],
-                            egui::TextEdit::multiline(&mut self.assistant.input)
-                                .desired_rows(2).hint_text("Message Dragon…"));
-                        let enter_send = response.has_focus() && ui.input(|input|
-                            input.key_pressed(egui::Key::Enter) && !input.modifiers.shift);
-                        let mut send = enter_send;
-                        let mut stop = false;
-                        if busy {
-                            stop = ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Stop" })).clicked();
-                        } else {
-                            send |= ui.add_enabled(!self.assistant.input.trim().is_empty(),
-                                egui::Button::new("Send")).clicked();
-                        }
-                        if stop { self.assistant.cancel(); }
-                        if send && !busy {
-                            let text = std::mem::take(&mut self.assistant.input);
-                            self.assistant.notice = None;
-                            if let Err(error) = self.assistant.send(&self.database, &text) {
-                                self.assistant.input = text;
-                                self.assistant.notice = Some(format!("{error:#}"));
-                            }
-                        }
-                    });
-                    ui.label("Enter to send · Shift+Enter for a new line");
                 });
-                ui.collapsing("Personality & learning", |ui| {
-                    if self.assistant.active_personality_id().is_none() {
-                        ui.label("Choose a personality to review preferences and conversation-learning examples.");
-                    } else {
-                        ui.label("Conversation learning is reviewed and saved as examples. It never changes model weights automatically.");
-                        if ui.button("Review recent conversation for learning").clicked() {
-                            if let Err(error) = self.assistant.propose_conversation_learning() {
-                                self.assistant.notice = Some(format!("Could not prepare learning proposal: {error:#}"));
+
+            if let Some(notice) = &self.assistant.notice {
+                ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice);
+            }
+
+            // Centered, persistent composer similar to this chat's input area.
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - 820.0_f32.min(ui.available_width())).max(0.0) * 0.5);
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(12.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width().min(820.0));
+                        ui.horizontal(|ui| {
+                            let input_width = (ui.available_width() - 88.0).max(100.0);
+                            let response = ui.add_sized([input_width, 64.0],
+                                egui::TextEdit::multiline(&mut self.assistant.input)
+                                    .desired_rows(2).hint_text("Message Dragon…"));
+                            let enter_send = response.has_focus() && ui.input(|input|
+                                input.key_pressed(egui::Key::Enter) && !input.modifiers.shift);
+                            let mut send = enter_send;
+                            let mut stop = false;
+                            if busy {
+                                stop = ui.add_enabled(!stopping,
+                                    egui::Button::new(if stopping { "Stopping…" } else { "Stop" })).clicked();
+                            } else {
+                                send |= ui.add_enabled(!self.assistant.input.trim().is_empty(),
+                                    egui::Button::new("Send")).clicked();
                             }
-                        }
-                        if let Some(preview) = self.assistant.learning_proposal_preview() {
-                            ui.monospace(preview);
-                            ui.horizontal(|ui| {
-                                if ui.button("Approve and save").clicked() {
-                                    match self.assistant.approve_conversation_learning() {
-                                        Ok(()) => self.assistant.notice = Some("Approved examples saved. No model retraining was started.".into()),
-                                        Err(error) => self.assistant.notice = Some(format!("Could not save examples: {error:#}")),
-                                    }
+                            if stop { self.assistant.cancel(); }
+                            if send && !busy {
+                                let text = std::mem::take(&mut self.assistant.input);
+                                self.assistant.notice = None;
+                                if let Err(error) = self.assistant.send(&self.database, &text) {
+                                    self.assistant.input = text;
+                                    self.assistant.notice = Some(format!("{error:#}"));
                                 }
-                                if ui.button("Discard").clicked() { self.assistant.discard_learning_proposal(); }
-                            });
+                            }
+                        });
+                        ui.small("Enter to send · Shift+Enter for a new line");
+                    });
+            });
+
+            ui.collapsing("Personality & learning", |ui| {
+                if self.assistant.active_personality_id().is_none() {
+                    ui.label("Choose a personality above to review preferences and conversation-learning examples.");
+                } else {
+                    ui.label("Conversation learning is reviewed and saved as examples. It never changes model weights automatically.");
+                    if ui.button("Review recent conversation for learning").clicked() {
+                        if let Err(error) = self.assistant.propose_conversation_learning() {
+                            self.assistant.notice = Some(format!("Could not prepare learning proposal: {error:#}"));
                         }
                     }
-                });
+                    if let Some(preview) = self.assistant.learning_proposal_preview() {
+                        ui.monospace(preview);
+                        ui.horizontal(|ui| {
+                            if ui.button("Approve and save").clicked() {
+                                match self.assistant.approve_conversation_learning() {
+                                    Ok(()) => self.assistant.notice = Some("Approved examples saved. No model retraining was started.".into()),
+                                    Err(error) => self.assistant.notice = Some(format!("Could not save examples: {error:#}")),
+                                }
+                            }
+                            if ui.button("Discard").clicked() { self.assistant.discard_learning_proposal(); }
+                        });
+                    }
+                }
             });
         });
     }
