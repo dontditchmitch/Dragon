@@ -369,6 +369,18 @@ impl Assistant {
         })
     }
 
+    /// Start a fresh persisted conversation without deleting prior history.
+    pub fn start_new_conversation(&mut self, database: &Database) -> Result<()> {
+        anyhow::ensure!(self.pending.is_none(), "wait for Dragon to finish the current reply before starting a new conversation");
+        self.conversation = database.create_conversation("New conversation")?;
+        self.messages.clear();
+        self.input.clear();
+        self.streaming_reply.clear();
+        self.notice = None;
+        self.learning_proposal = None;
+        Ok(())
+    }
+
     pub fn personality_profiles(&self) -> &[PersonalityProfile] { &self.personality_profiles }
     pub fn active_personality_id(&self) -> Option<&str> { self.active_personality_id.as_deref() }
     pub fn active_personality_name(&self) -> Option<&str> {
