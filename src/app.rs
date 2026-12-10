@@ -885,29 +885,39 @@ impl DragonApp {
         if self.sft_contains_private {
             ui.checkbox(&mut self.sft_private_authorized, "I have explicit authorization to use this private data for training and personality learning");
         } else { self.sft_private_authorized = false; }
-        let personality_profiles = self.sft_json_preview.as_ref().map(|preview| preview.personality_profiles.clone()).unwrap_or_default();
-        if !personality_profiles.is_empty() {
-            ui.group(|ui| {
-                ui.heading("Character personality data detected");
-                for profile in &personality_profiles {
-                    ui.label(format!("{} — {} conversation(s), {} dialogue examples, {} lore entries", profile.name, profile.imported_thread_count, profile.imported_exchange_count, profile.lore_entries.len()));
-                }
-                ui.label("Character identity, writing style, complete conversations, and linked lorebook text are organized together in Personality. Lore is retained as reference knowledge, not training data. Approved dialogue examples can separately enter supervised training; model weights change only after training and promotion of an evaluated candidate.");
-                if ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked() {
-                    match AppPaths::discover() {
-                        Ok(paths) => match crate::intelligence::personality_data::save_personality_profiles(&paths.data, &personality_profiles) {
-                            Ok(saved) => {
-                                match self.assistant.reload_personality_profiles(&paths.data) {
-                                    Ok(()) => self.sft_prepare_status = Some(format!("Added {} character personality profile(s). They are now available in the Assistant personality selector. Saved locally under {}.", saved.len(), paths.data.join("personality").join("profiles").display())),
-                                    Err(error) => self.sft_prepare_status = Some(format!("Profiles were saved, but the Assistant could not reload them: {error:#}")),
-                                }
-                            },
-                            Err(error) => self.sft_prepare_status = Some(format!("Personality import failed: {error}")),
-                        },
-                        Err(error) => self.sft_prepare_status = Some(format!("Could not locate Dragon data directory: {error}")),
+        // Borrow the preview for rendering. Character archives can contain
+        // thousands of full conversation turns; cloning the entire profile set
+        // on every egui frame caused an immediate memory spike after preview.
+        let mut add_character_data = false;
+        if let Some(profiles) = self.sft_json_preview.as_ref().map(|preview| &preview.personality_profiles) {
+            if !profiles.is_empty() {
+                ui.group(|ui| {
+                    ui.heading("Character personality data detected");
+                    for profile in profiles {
+                        ui.label(format!("{} — {} conversation(s), {} dialogue examples, {} lore entries", profile.name, profile.imported_thread_count, profile.imported_exchange_count, profile.lore_entries.len()));
                     }
-                }
-            });
+                    ui.label("Character identity, writing style, complete conversations, and linked lorebook text are organized together in Personality. Lore is retained as reference knowledge, not training data. Approved dialogue examples can separately enter supervised training; model weights change only after training and promotion of an evaluated candidate.");
+                    add_character_data = ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked();
+                });
+            }
+        }
+        // Clone the large data only in response to the user's explicit import
+        // action, never during ordinary rendering.
+        if add_character_data {
+            let profiles = self.sft_json_preview.as_ref()
+                .map(|preview| preview.personality_profiles.clone()).unwrap_or_default();
+            match AppPaths::discover() {
+                Ok(paths) => match crate::intelligence::personality_data::save_personality_profiles(&paths.data, &profiles) {
+                    Ok(saved) => {
+                        match self.assistant.reload_personality_profiles(&paths.data) {
+                            Ok(()) => self.sft_prepare_status = Some(format!("Added {} character personality profile(s). They are now available in the Assistant personality selector. Saved locally under {}.", saved.len(), paths.data.join("personality").join("profiles").display())),
+                            Err(error) => self.sft_prepare_status = Some(format!("Profiles were saved, but the Assistant could not reload them: {error:#}")),
+                        }
+                    },
+                    Err(error) => self.sft_prepare_status = Some(format!("Personality import failed: {error}")),
+                },
+                Err(error) => self.sft_prepare_status = Some(format!("Could not locate Dragon data directory: {error}")),
+            }
         }
         let can_prepare_sft = self.sft_prepare_job.is_none() && self.sft_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty()
