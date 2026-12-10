@@ -4,6 +4,7 @@
 //! provides a reproducible tokenizer, validated architecture configuration,
 //! CPU tensor primitives, Transformer blocks, a decoder forward/backward pass,
 //! and reusable training primitives.
+pub mod artifact_io;
 pub mod autograd;
 pub mod checkpoint;
 pub mod dataset;
