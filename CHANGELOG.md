@@ -1,3 +1,7 @@
+## Unreleased
+- Add structured CSV and TSV corpus intake to the local dataset preparation path. Delimited rows support quoted fields, escaped quotes, embedded delimiters, and multiline quoted values; column headers are retained as field labels in prepared records.
+- Add regression coverage for CSV quoting/multiline fields, TSV delimiters, and unterminated quoted fields. This is an incremental parser improvement; end-to-end large-file streaming and bounded-memory split writing remain outstanding and are not claimed as complete.
+
 ## [0.4.0]
 - First native local-first Dragon assistant release line: desktop application, local conversation and memory storage, model management, and modular assistant workflows.
 - Added native CPU Transformer pretraining and supervised instruction fine-tuning foundations, including tokenizer/data preparation, checkpointing, evaluation, and explicit model promotion/rollback.
