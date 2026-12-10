@@ -460,7 +460,7 @@ mod tests {
         let mut manifest: DatasetManifest = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
         manifest.artifacts.retain(|artifact| artifact.path != "approved-conversations.jsonl");
         write_atomic(&manifest_path, &serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-        assert!(assess_prepared_conversations(&root).is_err());
+        assert_eq!(assess_prepared_conversations(&root).unwrap().status, DatasetReadinessStatus::Blocked);
         let _ = fs::remove_dir_all(root);
     }
 
