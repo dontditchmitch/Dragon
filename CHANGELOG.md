@@ -1,4 +1,5 @@
 ## Unreleased — Dragon 0.4.1
+- Make shared pretraining/SFT stop control terminal: late pause or resume requests can no longer revive a stopped worker, and resume only transitions a genuinely paused run. Add regression tests for stopped-state permanence and invalid resume transitions. Automated CI verification is pending for this change.
 - Stream approved personality-example JSONL exports to a unique staged file instead of building the complete serialized export in memory. Enforce a 256 MiB output limit, flush and sync before replacement, retain a backup of the previous export during installation, and attempt restoration if installation fails.
 - Add regression coverage proving that an export with no approved examples fails without replacing an existing valid export; the existing JSONL parsing test also verifies valid newline-delimited output.
 - Refresh the 0.4.1 status record to PR #36 head `b50455ab3d887aa84e7420c1b9c55dde7d1f1535`. GitHub reports no exact-head pull-request workflow run; current CI and runtime acceptance remain unverified. The earlier successful CI runs validate older commits only.
