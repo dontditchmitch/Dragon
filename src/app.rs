@@ -197,8 +197,7 @@ impl DragonApp {
                 self.page = Page::Updates;
             }
         });
-        if save {            let result = (|| -> anyhow::Result<()> {                anyhow::ensure!(
-                    ["stable", "beta", "development"].contains(&self.settings.update_channel.as_str()),
+        if save {            let result = (|| -> anyhow::Result<()> {                anyhow::ensure!(                    ["stable", "beta", "development"].contains(&self.settings.update_channel.as_str()),
                     "Choose a supported update channel."
                 );
                 if !self.settings.update_manifest_url.trim().is_empty() {
@@ -397,8 +396,7 @@ impl DragonApp {
                                     Some(thread_id.clone()),
                                     format!("{} ({} messages)", thread_name, turn_count),                                );
                             }                        });
-                    let can_continue = !busy && self.selected_personality_thread_id.is_some();
-                    if ui.add_enabled(can_continue, egui::Button::new("Continue Conversation")).clicked() {
+                    let can_continue = !busy && self.selected_personality_thread_id.is_some();                    if ui.add_enabled(can_continue, egui::Button::new("Continue Conversation")).clicked() {
                         if let Some(thread_id) = self.selected_personality_thread_id.as_deref() {
                             if let Err(error) = self.assistant.open_personality_thread(&self.database, &profile_id, thread_id) {
                                 self.assistant.notice = Some(format!("Could not continue imported conversation: {error:#}"));
@@ -597,8 +595,7 @@ impl DragonApp {
                 }
             });
         if let Some(notice) = &self.assistant.notice {
-            ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice.as_str());
-        }
+            ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice.as_str());        }
         ui.separator();
 
         let mut send_requested = false;
@@ -788,17 +785,16 @@ impl DragonApp {
         ui.label("Choose a JSON, JSONL, TXT, or Markdown file. Dragon detects the format and organizes conversations, personality details, and reference knowledge. Original files are never modified.");
         ui.label("Training is a separate, optional step. Importing a character does not change model weights.");
         ui.label("File path (you can also drop a file into this window):");
-        if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_private_authorized = false; self.sft_prepare_status = None; }
+        if ui.text_edit_singleline(&mut self.sft_input_jsonl).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_private_authorized = false; self.sft_contains_private = false; self.sft_prepare_status = None; }
         let mut mapping_changed = false;
         ui.collapsing("Advanced import options", |ui| {
             ui.label("Source and usage terms are saved with training datasets.");            ui.horizontal(|ui| {
-                ui.label("Source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
+                ui.label("Source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_private_authorized = false; self.sft_prepare_status = None; }
             });
-            ui.horizontal(|ui| {                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
+            ui.horizontal(|ui| {                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_private_authorized = false; self.sft_prepare_status = None; }
             });
             ui.separator();
-            ui.label("Custom JSON field mapping (usually detected automatically):");
-            let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
+            ui.label("Custom JSON field mapping (usually detected automatically):");            let mut field = |ui: &mut egui::Ui, label: &str, value: &mut Option<String>| {
                 let mut changed = false;
                 ui.horizontal(|ui| { ui.label(label); changed = ui.text_edit_singleline(value.get_or_insert_with(String::new)).changed(); });
                 changed
@@ -816,7 +812,7 @@ impl DragonApp {
             mapping_changed |= field(ui, "Message content", &mut self.sft_json_mapping.content);
             ui.label("Leave default fields unchanged for standard instruction/response or chat-message JSON.");
         });
-        if mapping_changed { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
+        if mapping_changed { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_private_authorized = false; self.sft_prepare_status = None; }
         let preview_enabled = self.sft_json_preview_job.is_none() && self.sft_prepare_job.is_none()
             && !self.sft_input_jsonl.trim().is_empty() && !self.sft_json_source.trim().is_empty()
             && !self.sft_json_license.trim().is_empty();
@@ -997,8 +993,7 @@ impl DragonApp {
         let mut scan_sources = false;
         if ui.button("Find evaluated starting models").clicked() { scan_sources = true; }
         if scan_sources {
-            match AppPaths::discover() {
-                Ok(paths) => match find_resumable_runs(paths.data.join("models").join("runs")) {
+            match AppPaths::discover() {                Ok(paths) => match find_resumable_runs(paths.data.join("models").join("runs")) {
                     Ok(runs) => {
                         let count = runs.iter().filter(|run| run.status == "evaluated").count();
                         self.resumable_runs = runs;
@@ -1197,8 +1192,7 @@ impl DragonApp {
             } else {
                 self.dataset_status = Some("Files received. Wait for the active training task to finish before preparing another dataset.".into());
             }
-        }
-        if let Some(path) = structured.first() {
+        }        if let Some(path) = structured.first() {
             if structured.len() > 1 {
                 let skipped = structured.iter().skip(1).map(|item| item.display().to_string()).collect::<Vec<_>>().join(", ");
                 self.sft_prepare_status = Some(format!("Loaded {}. Additional structured files were not imported: {}. Import them one at a time.", path.display(), skipped));
@@ -1397,8 +1391,7 @@ impl DragonApp {
             if ui.text_edit_singleline(&mut self.dataset_collected_on).changed() { self.dataset_training_approved = false; self.dataset_status = None; }
         });
         ui.label("Source file paths");
-        if ui.add(egui::TextEdit::multiline(&mut self.dataset_source_paths)
-            .desired_rows(3).desired_width(f32::INFINITY)
+        if ui.add(egui::TextEdit::multiline(&mut self.dataset_source_paths)            .desired_rows(3).desired_width(f32::INFINITY)
             .hint_text(r#"C:\Datasets\corpus.txt; D:\Data\more-text.txt"#)).changed() {
             self.dataset_training_approved = false;
             self.dataset_status = None;
@@ -1598,7 +1591,6 @@ impl DragonApp {
                 },
                 Err(error) => self.resume_runs_status = format!("Could not resolve Dragon data directory: {error}"),
             }        }
-
         if let Some((run_dir, validation_loss, test_loss)) = restore_candidate_target {
             self.training_candidate = Some(run_dir.clone());
             self.training_validation_loss = Some(validation_loss);
@@ -1797,8 +1789,7 @@ impl eframe::App for DragonApp {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("🐉 Dragon");                ui.separator();
-                ui.label("Your private, local assistant");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label("Your private, local assistant");                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("{:?}", self.node.role));
                 });
             });
