@@ -275,19 +275,32 @@ pub fn load_checkpoint(
     tokenizer_hash: &str,
     dataset_hash: &str,
 ) -> Result<RestoredTrainingState, String> {
+    load_checkpoint_with_origin(path, tokenizer_hash, dataset_hash).map(|(restored, _)| restored)
+}
+
+/// Restore a checkpoint and report which on-disk artifact actually supplied it.
+/// Callers that persist provenance must fingerprint this path, not assume the
+/// primary file was used when recovery transparently selected the .bak.
+pub fn load_checkpoint_with_origin(
+    path: impl AsRef<Path>,
+    tokenizer_hash: &str,
+    dataset_hash: &str,
+) -> Result<(RestoredTrainingState, PathBuf), String> {
     let path = path.as_ref();
     match load_checkpoint_file(path, tokenizer_hash, dataset_hash) {
-        Ok(restored) => Ok(restored),
+        Ok(restored) => Ok((restored, path.to_path_buf())),
         Err(primary_error) => {
             let backup = sibling(path, ".bak");
             if !backup.exists() {
                 return Err(primary_error);
             }
-            load_checkpoint_file(&backup, tokenizer_hash, dataset_hash).map_err(|backup_error| {
-                format!(
-                    "primary checkpoint failed ({primary_error}); backup also failed ({backup_error})"
-                )
-            })
+            load_checkpoint_file(&backup, tokenizer_hash, dataset_hash)
+                .map(|restored| (restored, backup.clone()))
+                .map_err(|backup_error| {
+                    format!(
+                        "primary checkpoint failed ({primary_error}); backup also failed ({backup_error})"
+                    )
+                })
         }
     }
 }
