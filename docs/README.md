@@ -27,6 +27,10 @@ Start here. **[0.4.1 implementation status](0.4.1-STATUS.md) is the source of tr
 - [Secure peer protocol](SECURE-PEER-PROTOCOL.md) — peer pairing and transport status/design.
 - [Noise identity binding](NOISE-IDENTITY-BINDING.md) — identity binding to the Noise XX handshake.
 
+## Documentation maintenance rule
+
+Current user instructions must describe the unified Model Workshop (Data, Training, Model). Retired standalone Training, Knowledge & Learning, and Models page instructions must be removed rather than copied forward. Keep old page names only in historical release notes when needed to explain past behavior.
+
 ## How these documents fit together
 
 - Use the status page for current truth; do not infer implementation from a roadmap or design.
