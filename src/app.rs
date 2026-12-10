@@ -197,8 +197,7 @@ impl DragonApp {
                 self.page = Page::Updates;
             }
         });
-        if save {            let result = (|| -> anyhow::Result<()> {
-                anyhow::ensure!(
+        if save {            let result = (|| -> anyhow::Result<()> {                anyhow::ensure!(
                     ["stable", "beta", "development"].contains(&self.settings.update_channel.as_str()),
                     "Choose a supported update channel."
                 );
@@ -397,8 +396,7 @@ impl DragonApp {
                                     &mut self.selected_personality_thread_id,
                                     Some(thread_id.clone()),
                                     format!("{} ({} messages)", thread_name, turn_count),                                );
-                            }
-                        });
+                            }                        });
                     let can_continue = !busy && self.selected_personality_thread_id.is_some();
                     if ui.add_enabled(can_continue, egui::Button::new("Continue Conversation")).clicked() {
                         if let Some(thread_id) = self.selected_personality_thread_id.as_deref() {
@@ -598,7 +596,6 @@ impl DragonApp {
                         ui.label(if stopping { "Stopping…" } else { "Dragon is thinking…" });                    }
                 }
             });
-
         if let Some(notice) = &self.assistant.notice {
             ui.colored_label(egui::Color32::from_rgb(200, 80, 60), notice.as_str());
         }
@@ -797,8 +794,7 @@ impl DragonApp {
             ui.label("Source and usage terms are saved with training datasets.");            ui.horizontal(|ui| {
                 ui.label("Source"); if ui.text_edit_singleline(&mut self.sft_json_source).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
             });
-            ui.horizontal(|ui| {
-                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
+            ui.horizontal(|ui| {                ui.label("License / terms"); if ui.text_edit_singleline(&mut self.sft_json_license).changed() { self.sft_json_preview = None; self.sft_training_approved = false; self.sft_prepare_status = None; }
             });
             ui.separator();
             ui.label("Custom JSON field mapping (usually detected automatically):");
@@ -997,8 +993,7 @@ impl DragonApp {
                 ui.label("Instruction dataset approved for supervised fine-tuning.");
             }
         }
-        ui.label("The resulting directory is selected as the SFT dataset after preparation completes.");
-        ui.label("Starting model — select an evaluated Dragon pretraining run:");
+        ui.label("The resulting directory is selected as the SFT dataset after preparation completes.");        ui.label("Starting model — select an evaluated Dragon pretraining run:");
         let mut scan_sources = false;
         if ui.button("Find evaluated starting models").clicked() { scan_sources = true; }
         if scan_sources {
@@ -1073,7 +1068,8 @@ impl DragonApp {
         });
         ui.label("To resume after restarting Dragon, enter the saved SFT run directory:");
         ui.text_edit_singleline(&mut self.sft_resume_run);
-        if self.sft_job.is_none() && !self.sft_resume_run.trim().is_empty() {
+        if self.sft_job.is_none() && self.training_job.is_none() && self.dataset_job.is_none()
+            && self.sft_prepare_job.is_none() && !self.sft_resume_run.trim().is_empty() {
             resume_saved = ui.button("Resume saved SFT run").clicked();
         }
         if start || resume_saved {
@@ -1197,8 +1193,7 @@ impl DragonApp {
                             Err(error) => self.dataset_status = Some(format!("Could not start dataset preparation: {error}")),
                         }
                     }
-                    Err(error) => self.dataset_status = Some(format!("Could not locate Dragon's local data directory: {error}")),
-                }
+                    Err(error) => self.dataset_status = Some(format!("Could not locate Dragon's local data directory: {error}")),                }
             } else {
                 self.dataset_status = Some("Files received. Wait for the active training task to finish before preparing another dataset.".into());
             }
@@ -1386,28 +1381,33 @@ impl DragonApp {
         ui.label("Each source file is limited to 256 MiB and each record to 1 MiB.");
         ui.horizontal(|ui| {
             ui.label("Dataset name");
-            ui.text_edit_singleline(&mut self.dataset_name);
+            if ui.text_edit_singleline(&mut self.dataset_name).changed() { self.dataset_training_approved = false; self.dataset_status = None; }
         });
         ui.horizontal(|ui| {
             ui.label("Source description (optional)");
-            ui.text_edit_singleline(&mut self.dataset_description);
+            if ui.text_edit_singleline(&mut self.dataset_description).changed() { self.dataset_training_approved = false; self.dataset_status = None; }
         });
         ui.horizontal(|ui| {
             ui.label("License / terms (optional)");
-            ui.text_edit_singleline(&mut self.dataset_license);
+            if ui.text_edit_singleline(&mut self.dataset_license).changed() { self.dataset_training_approved = false; self.dataset_status = None; }
         });
         ui.horizontal(|ui| {
-            ui.label("Language (optional)");
-            ui.text_edit_singleline(&mut self.dataset_language);
+            ui.label("Language (optional)");            if ui.text_edit_singleline(&mut self.dataset_language).changed() { self.dataset_training_approved = false; self.dataset_status = None; }
             ui.label("Collected on (optional, YYYY-MM-DD)");
-            ui.text_edit_singleline(&mut self.dataset_collected_on);
+            if ui.text_edit_singleline(&mut self.dataset_collected_on).changed() { self.dataset_training_approved = false; self.dataset_status = None; }
         });
         ui.label("Source file paths");
-        ui.add(egui::TextEdit::multiline(&mut self.dataset_source_paths)
+        if ui.add(egui::TextEdit::multiline(&mut self.dataset_source_paths)
             .desired_rows(3).desired_width(f32::INFINITY)
-            .hint_text(r#"C:\Datasets\corpus.txt; D:\Data\more-text.txt"#));
+            .hint_text(r#"C:\Datasets\corpus.txt; D:\Data\more-text.txt"#)).changed() {
+            self.dataset_training_approved = false;
+            self.dataset_status = None;
+        }
         ui.label("Prepared dataset output directory");
-        ui.text_edit_singleline(&mut self.dataset_output_dir);
+        if ui.text_edit_singleline(&mut self.dataset_output_dir).changed() {
+            self.dataset_training_approved = false;
+            self.dataset_status = None;
+        }
         ui.checkbox(&mut self.dataset_contains_private, "This dataset contains private or personal data (optional)");
         ui.label("Leave unchecked if not applicable. If you identify private data, authorization is still required before training.");
         if self.dataset_contains_private {
@@ -1597,8 +1597,7 @@ impl DragonApp {
                     Err(error) => self.resume_runs_status = format!("Could not scan saved runs: {error}"),
                 },
                 Err(error) => self.resume_runs_status = format!("Could not resolve Dragon data directory: {error}"),
-            }
-        }
+            }        }
 
         if let Some((run_dir, validation_loss, test_loss)) = restore_candidate_target {
             self.training_candidate = Some(run_dir.clone());
@@ -1797,8 +1796,7 @@ impl eframe::App for DragonApp {
         }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("🐉 Dragon");
-                ui.separator();
+                ui.heading("🐉 Dragon");                ui.separator();
                 ui.label("Your private, local assistant");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("{:?}", self.node.role));
