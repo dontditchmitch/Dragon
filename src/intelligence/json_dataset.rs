@@ -361,7 +361,7 @@ fn read_bounded_jsonl_line<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> Re
         if available.is_empty() {
             return Ok(!line.is_empty());
         }
-        let newline = available.iter().position(|byte| *byte == b'\\n');
+        let newline = available.iter().position(|byte| *byte == b'\n');
         let count = newline.map_or(available.len(), |index| index + 1);
         if line.len().saturating_add(count) > MAX_JSONL_RECORD_BYTES {
             return Err(JsonImportError::Invalid(format!(
@@ -431,6 +431,9 @@ fn preview_jsonl_streaming(
 
 \npub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, default_source: &str, default_license: &str) -> Result<JsonDatasetPreview, JsonImportError> {
     let path = path.as_ref();
+    if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jsonl")) {
+        return preview_jsonl_streaming(path, mapping, default_source, default_license);
+    }
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() == 0 { return Err(JsonImportError::Invalid("source must be a non-empty regular file".into())); }
     if metadata.len() > MAX_JSON_BYTES { return Err(JsonImportError::TooLarge); }
