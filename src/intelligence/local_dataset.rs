@@ -5,6 +5,7 @@
 //! history. A caller must provide provenance and explicitly attest to private
 //! data authorization when private material is included.
 
+use super::artifact_io::{sha256_bytes as hash_bytes, sha256_reader as hash_reader};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -321,14 +322,6 @@ fn split_bytes(records: &[String]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for record in records { bytes.extend_from_slice(record.as_bytes()); bytes.push(b'\n'); }
     bytes
-}
-fn hash_bytes(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
-fn hash_reader(reader: &mut File) -> Result<String, DatasetError> {
-    use std::io::Read;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop { let count = reader.read(&mut buffer)?; if count == 0 { break; } hasher.update(&buffer[..count]); }
-    Ok(hex::encode(hasher.finalize()))
 }
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DatasetError> {
     let temp = path.with_extension(format!("tmp-{}", std::process::id()));
