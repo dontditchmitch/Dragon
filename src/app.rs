@@ -460,7 +460,7 @@ impl DragonApp {
                                 }
                                 crate::assistant::ChatRole::Assistant => {
                                     ui.horizontal(|ui| { ui.strong("Dragon"); });
-                                    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                                    egui::Frame::default().inner_margin(egui::Margin::symmetric(12.0, 5.0))
                                         .show(ui, |ui| {
                                             ui.set_max_width(ui.available_width().min(760.0));
                                             ui.label(&message.content);
