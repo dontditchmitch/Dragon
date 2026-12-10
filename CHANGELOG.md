@@ -1,10 +1,34 @@
+## Unreleased — Dragon 0.4.1
+- Split the unified Model Workshop into distinct Data, Training, and Model tabs; moved the former combined Data/Training view into separate focused page methods. Full UI audit and service/presentation separation remain outstanding.
+- Consolidate Training/Knowledge and Models navigation into a single Model Workshop with Data & Training and Model tabs; deeper page separation and the full UI functional audit remain in progress.
+- Verify the corrected instruction split-writer implementation with passing Windows and Ubuntu Rust checks/tests and signed release tooling (run 48637895171 on commit d90f00a). This evidence predates the subsequent Model Workshop UI change, which still requires fresh CI.
+- Verify the corrected JSONL streaming parser and regression fixtures with passing Ubuntu and Windows Rust CI plus signed-release tooling tests (run 48633329519 on commit 7d44141a). This CI result does not represent full 0.4.1 release acceptance.
+
+- Fix malformed Rust escape text that broke compilation in the explicit JSONL streaming path; correct JSONL regression fixtures to encode actual JSON records and newline separators, and enforce the 100,000 limit against non-empty source records (not only successfully mapped outputs). These corrections passed Windows and Ubuntu CI in run 48633329519 on commit 7d44141a.
+- Fix a Rust byte-literal escaping error found by Windows and Ubuntu CI in the new split writer; exact-head CI is pending for the correction.
+- Stream supervised instruction JSONL preparation through two bounded source passes: validate/deduplicate/hash on pass one, then serialize directly to buffered staged train/validation/test files on pass two. Recheck the source hash to detect changes between passes, compute output hashes while writing, flush/sync staged files, and publish the manifest last with rollback of prior outputs on publication failure. Retain only deduplication hashes and distinct source IDs in memory; this is not constant-memory because those indexes grow with the dataset.
+- Stream explicit `.jsonl` previews line-by-line with a bounded 1 MiB record buffer and 256 MiB source-file limit; map and normalize each record without holding a second in-memory `Vec<Value>`. Add regression tests for streamed input and oversized records. JSON documents and content-detected JSONL using a `.json` extension remain capped at 32 MiB; preview output records are still retained in memory.
+- Consolidate documentation navigation and ownership: `docs/README.md` is the compact index, `docs/0.4.1-STATUS.md` is the authoritative release-status record, and feature/architecture guides own their detailed contracts. Keep implementation claims tied to verification and link to detailed guides instead of repeating their procedures.
+- Refresh 0.4.1 status with successful pull-request CI run `48630727333` for head `1e442e0a7cfc23822fa86565499e934b77970ff9`; runtime, importer, Model Workshop, source restructuring, and migration blockers remain open.
+- Record the successful Windows and Ubuntu Rust check/test jobs and signed release-tooling job for PR #36 commit `85ed2ab`; this is CI evidence only and does not close runtime, migration, or end-to-end release gates.
+- Keep the responsibility-based source-tree restructuring and schema-versioned runtime-data migration documented in `docs/FILE-STRUCTURE-PLAN.md` and `docs/0.4.1-STATUS.md` as required, unfinished 0.4.1 work until implementation and migration tests are complete.
+- Add a documentation index and a versioned 0.4.1 file-system restructuring plan covering source ownership, runtime data boundaries, schema-versioned migration, compatibility, backup, verification, and rollback.
+- Expand 0.4.1 release scope to include the actual source-tree and runtime-data layout migration; document the migration as incomplete until code, tests, and upgrade-path verification land.
+- Reconcile README, implementation status, and release documentation so planned architecture changes are not described as already implemented.
+- Add structured CSV and TSV corpus intake to the local dataset preparation path. Delimited rows are parsed incrementally (one row at a time), support quoted fields, escaped quotes, embedded delimiters, multiline quoted values, and CRLF line endings; column headers are retained as field labels in prepared records.
+- Add regression coverage for CSV quoting/multiline fields, TSV delimiters, and unterminated quoted fields. This is an incremental parser improvement; end-to-end large-file streaming and bounded-memory split writing remain outstanding and are not claimed as complete.
+- Update the dataset drag-and-drop guidance to list TSV alongside the supported text and CSV inputs.
+
+- Correct Rust escape literals in the incremental CSV/TSV parser and regression tests so the source compiles and CRLF/tab/newline test inputs exercise actual control characters.
+- Enforce the maximum delimited-record size across the entire row rather than resetting the byte counter at each column delimiter; escaped quote bytes are included in the limit.
+- Document the unreleased 0.4.1 status, current ingestion limitations, and outstanding release gates.
+
 ## [0.4.0]
 - First native local-first Dragon assistant release line: desktop application, local conversation and memory storage, model management, and modular assistant workflows.
 - Added native CPU Transformer pretraining and supervised instruction fine-tuning foundations, including tokenizer/data preparation, checkpointing, evaluation, and explicit model promotion/rollback.
 - Added JSON/JSONL character and conversation import, personality/lore organization, resumable conversation continuity, and guided knowledge/training preparation.
 - Added signed update discovery and packaging for Windows and Linux, plus hardware-aware training memory recommendations and guardrails.
 
-## Unreleased
 - Reworked the Assistant into a conversation-first workspace with a compact personality/import sidebar, model readiness, a centered message history, a persistent composer, Enter-to-send and Shift+Enter newline behavior, and a fresh-chat action that preserves existing conversation history.
 - Moved personality learning review into a secondary expandable area so everyday chat remains the primary interaction; kept explicit approval and the no-automatic-weight-training safeguard.
 
@@ -28,18 +52,15 @@
 - Moved custom JSON field mapping and provenance editing into collapsed advanced options; retained explicit authorization for private/personal data.
 - Kept training preparation and model changes behind separate review and approval steps.
 
-## Unreleased
 - Redesigned the primary workspace navigation around Home, Assistant, Knowledge & Learning, Models, and Activity & Health.
 - Moved secondary and incomplete capabilities into a collapsed Advanced section to reduce first-run complexity.
 - Added Home actions for starting a conversation and adding knowledge, plus a concise model/memory/system status summary.
 - Added a background activity summary for imports, dataset preparation, and model training.
 - Preserved existing backend workflows and settings while making everyday assistant use the primary path.
 
-## Unreleased
 - Fix an immediate memory spike while previewing imported character archives by borrowing profile data during UI rendering and cloning it only after explicit import.
 
 
-## Unreleased
 - Fix all `PersonalityProfile` initializers for the expanded imported-thread and lorebook fields so Windows and Linux builds compile.
 - Import linked Perchance/Dexie lorebook entries alongside character profiles and complete conversations. Dragon retains compact lore text and triggers, drops source embedding caches, links entries through each thread's loreBookId, and supplies lore to the selected personality as untrusted reference notes rather than executable instructions.
 - Preserve complete imported character conversations separately from bounded SFT examples. The Assistant can open and continue a selected imported thread; the local SQLite copy is created once and reused on subsequent opens. Legacy personality profile files remain readable.

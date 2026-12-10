@@ -1,6 +1,6 @@
-# Dragon 0.2.9
+# Dragon 0.4.1 (in development)
 
-Dragon is an early Rust desktop foundation for a portable, local-first personal assistant. This release focuses on the desktop shell, local persistence, diagnostics and backups, stabilized LAN peer discovery, and the verification/cache foundations for signed updates.
+Dragon 0.4.1 is an **unreleased development target**. This branch is still under active implementation and is not a stable release. Dragon is a portable, local-first Rust desktop assistant with a native CPU language-model research and training stack. The release gate and current verified/unfinished capabilities are tracked in [the 0.4.1 implementation status](docs/0.4.1-STATUS.md).
 
 ## Current capabilities
 
@@ -45,8 +45,7 @@ This is a foundation release, not a complete distributed assistant. LAN discover
 Windows PowerShell:
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\\build-and-launch.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\build-and-launch.ps1
 ```
 
 Or double-click `Launch-Dragon.cmd`.
@@ -68,7 +67,7 @@ Dragon instances discover one another only when they share the same `dragon_id`;
 
 Runtime data, local databases, logs, backups, update caches, machine identity, training corpora, and model checkpoints belong to the local installation or external artifact storage and must not be committed. Never commit signing keys, private keys, tokens, or personal data. See `.gitignore` for exclusions.
 
-Backups are local in this release. Verify a backup before relying on it, and preserve a separate copy. Update package verification is not the same as a safe installer; installation remains out of scope for 0.2.6.
+Backups are local in this release. Verify a backup before relying on it, and preserve a separate copy. Update package verification is distinct from installation safety; Dragon keeps installation user-approved and uses the independent updater's backup and startup health-check flow.
 
 ## Development
 
@@ -81,10 +80,16 @@ A committed `Cargo.lock` pins the validated dependency graph. GitHub Actions run
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-## Model training status
+## Dataset preparation
 
-The Training page can prepare local UTF-8 corpora and write `train.txt`, `validation.txt`, `test.txt`, and `dataset-manifest.json` to a user-selected directory. It requires dataset provenance and explicit authorization when private data is included. It can launch the native CPU trainer, monitor/pause/resume/stop it, evaluate held-out splits, and explicitly promote a verified candidate. Saved runs can be resumed after Dragon restarts using their local integrity-checked checkpoints and token corpora. See [local dataset preparation](docs/DATASET-PREPARATION.md) and the [Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md).
+The Training page currently accepts local text/Markdown and structured CSV/TSV corpus inputs. CSV/TSV parsing is row-at-a-time and supports quoted fields, escaped quotes, embedded delimiters, multiline values, and CRLF. The current preparation implementation still accumulates train/validation/test split records before writing, so it is **not yet a bounded-memory end-to-end pipeline**. JSON/JSONL import also has whole-file limits. See [dataset preparation](docs/DATASET-PREPARATION.md) and [0.4.1 status](docs/0.4.1-STATUS.md) for verified behavior and remaining work. Both require explicit handling of private data, retain local integrity-checked artifacts, and require evaluation and explicit candidate promotion. See [local dataset preparation](docs/DATASET-PREPARATION.md), [instruction tuning](docs/INSTRUCTION-TUNING.md), and the [Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md).
 
 ## Assistant foundation
 
 Dragon includes a local conversation interface, persistent conversation history, and a bounded model-agnostic inference worker. No trained model weights or external inference runtime are bundled; the interface reports that clearly. The intended backend is Dragon's own language model trained from scratch.
+
+## Documentation map and 0.4.1 file-system work
+
+The documentation index is [docs/README.md](docs/README.md). It groups the user guides, developer workflows, architecture contracts, security boundaries, and release/testing instructions. The planned source/runtime layout and compatibility migration are specified in [the 0.4.1 file-structure plan](docs/FILE-STRUCTURE-PLAN.md).
+
+As part of 0.4.1, Dragon's source tree will be reorganized by responsibility (application UI, core services, networking, intelligence/data/model/training, and updates), and the runtime data layout will be made explicit and schema-versioned. This is a migration, not a clean-install-only rename: existing user data must be detected, copied or migrated safely, verified, and retained for rollback before Dragon switches to a new location. No user data, model artifacts, credentials, or local databases are to be moved into Git.

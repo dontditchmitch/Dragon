@@ -14,34 +14,8 @@ concurrency:
 
 jobs:
   validate:
-    name: Validate Dragon (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Verify changelog on package version changes
-        env:
-          BASE_REF: ${{ github.event.before }}
-        shell: bash
-        run: |
-          if [ -n "$BASE_REF" ] && [ "$BASE_REF" != "0000000000000000000000000000000000000000" ]; then
-            python scripts/check_changelog.py --base-ref "$BASE_REF"
-          else
-            python scripts/check_changelog.py
-          fi
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check all targets
-        run: cargo check --all-targets
-      - name: Run all tests
-        run: cargo test --all-targets
+    name: Shared cross-platform CI
+    uses: ./.github/workflows/ci.yml
 
   prepare-key:
     name: Derive updater trust key

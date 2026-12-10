@@ -3,9 +3,10 @@
 //! This pipeline is deliberately separate from raw-text pretraining. It accepts
 //! curated supervised examples only, isolates source IDs across splits, and
 //! writes local JSONL artifacts plus a content-addressed manifest.
+use super::artifact_io::sha256_bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs, io::Write, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
 const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 256 * 1024;
@@ -230,6 +231,23 @@ pub fn assess_instruction_dataset(
     })
 }
 
+/// Read a single JSONL record with a hard allocation ceiling.
+fn read_bounded_line<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> Result<bool, String> {
+    line.clear();
+    loop {
+        let available = reader.fill_buf().map_err(|error| error.to_string())?;
+        if available.is_empty() { return Ok(!line.is_empty()); }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let count = newline.map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(count) > MAX_RECORD_BYTES {
+            return Err(format!("instruction record exceeds the {MAX_RECORD_BYTES}-byte limit"));
+        }
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if newline.is_some() { return Ok(true); }
+    }
+}
+
 pub fn prepare_instruction_dataset(
     request: &InstructionDatasetRequest,
 ) -> Result<InstructionDatasetSummary, String> {
@@ -240,121 +258,211 @@ pub fn prepare_instruction_dataset(
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_INPUT_BYTES {
         return Err(format!("instruction JSONL must be a non-empty regular file no larger than {MAX_INPUT_BYTES} bytes"));
     }
-    let input = fs::read(&request.input_jsonl).map_err(|e| e.to_string())?;
-    let input_text = std::str::from_utf8(&input).map_err(|e| format!("instruction JSONL is not UTF-8: {e}"))?;
-    let mut examples = Vec::new();
+    let mut input_hasher = Sha256::new();
     let mut sources = HashSet::new();
     let mut unique_pairs = HashSet::new();
-    for (index, line) in input_text.lines().enumerate() {
-        if line.trim().is_empty() { continue; }
-        if line.len() > MAX_RECORD_BYTES {
-            return Err(format!("instruction record {} exceeds the {MAX_RECORD_BYTES}-byte limit", index + 1));
+    let mut unique_count = 0usize;
+    let mut line_number = 0usize;
+    {
+        let file = fs::File::open(&request.input_jsonl).map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        while read_bounded_line(&mut reader, &mut line)? {
+            line_number += 1;
+            input_hasher.update(&line);
+            let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+            if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
+            if unique_count >= MAX_RECORDS {
+                return Err(format!("instruction dataset exceeds the {MAX_RECORDS}-record limit"));
+            }
+            let example: InstructionExample = serde_json::from_slice(trimmed)
+                .map_err(|e| format!("invalid instruction record {line_number}: {e}"))?;
+            validate_instruction_example(&example, line_number, request.private_data_authorized)?;
+            let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
+            if !unique_pairs.insert(sha256_bytes(pair.as_bytes())) { continue; }
+            sources.insert(example.source_id.clone());
+            unique_count += 1;
         }
-        if examples.len() >= MAX_RECORDS {
-            return Err(format!("instruction dataset exceeds the {MAX_RECORDS}-record limit"));
-        }
-        let example: InstructionExample = serde_json::from_str(line)
-            .map_err(|e| format!("invalid instruction record {}: {e}", index + 1))?;
-        if example.instruction.trim().is_empty() || example.response.trim().is_empty()
-            || example.source_id.trim().is_empty() || example.source.trim().is_empty()
-            || example.license.trim().is_empty()
-        {
-            return Err(format!("instruction record {} is missing instruction, response, source_id, source, or license", index + 1));
-        }
-        if example.contains_private_data && !request.private_data_authorized {
-            return Err(format!("record {} contains private data but explicit authorization was not provided", index + 1));
-        }
-        let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
-        let pair_hash = hex::encode(Sha256::digest(pair.as_bytes()));
-        if !unique_pairs.insert(pair_hash) { continue; }
-        sources.insert(example.source_id.clone());
-        examples.push(example);
     }
-    if examples.len() < 10 {
+    if unique_count < 10 {
         return Err("instruction tuning requires at least 10 unique instruction/response examples".into());
     }
     if sources.len() < 3 {
         return Err("source-isolated train/validation/test splits require at least 3 distinct source_id values".into());
     }
 
-    let mut train = Vec::new();
-    let mut validation = Vec::new();
-    let mut test = Vec::new();
-    for example in examples.iter() {
-        let bucket = source_bucket(&example.source_id);
-        let destination = if bucket < 80 { &mut train } else if bucket < 90 { &mut validation } else { &mut test };
-        destination.push(serde_json::to_string(example).map_err(|e| e.to_string())?);
-    }
-    if train.is_empty() || validation.is_empty() || test.is_empty() {
-        return Err(format!(
-            "deterministic source split produced train={}, validation={}, test={}; provide more diverse source_id values",
-            train.len(), validation.len(), test.len()
-        ));
-    }
-    let train_bytes = jsonl_bytes(&train);
-    let validation_bytes = jsonl_bytes(&validation);
-    let test_bytes = jsonl_bytes(&test);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let manifest = InstructionDatasetManifest {
-        format_version: 1,
-        dataset_name: request.dataset_name.trim().to_owned(),
-        language: request.language.trim().to_owned(),
-        created_unix_seconds: now,
-        input_sha256: hex::encode(Sha256::digest(&input)),
-        train_sha256: hex::encode(Sha256::digest(&train_bytes)),
-        validation_sha256: hex::encode(Sha256::digest(&validation_bytes)),
-        test_sha256: hex::encode(Sha256::digest(&test_bytes)),
-        records_total: examples.len(),
-        records_train: train.len(),
-        records_validation: validation.len(),
-        records_test: test.len(),
-        distinct_sources: sources.len(),
-        private_data_authorized: request.private_data_authorized,
-        split_policy: "source_id SHA-256 bucket: 0-79 train, 80-89 validation, 90-99 test".into(),
-    };
+    let input_hash = hex::encode(input_hasher.finalize());
     fs::create_dir_all(&request.output_dir).map_err(|e| e.to_string())?;
-    write_atomic(&request.output_dir.join("train.jsonl"), &train_bytes)?;
-    write_atomic(&request.output_dir.join("validation.jsonl"), &validation_bytes)?;
-    write_atomic(&request.output_dir.join("test.jsonl"), &test_bytes)?;
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-    write_atomic(&request.output_dir.join("instruction-manifest.json"), &manifest_bytes)?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let stage = request.output_dir.join(format!(".instruction-stage-{}-{nonce}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| format!("create staging directory: {e}"))?;
+    let staged_result = (|| -> Result<InstructionDatasetManifest, String> {
+        let mut writers = [
+            SplitWriter::create(stage.join("train.jsonl"))?,
+            SplitWriter::create(stage.join("validation.jsonl"))?,
+            SplitWriter::create(stage.join("test.jsonl"))?,
+        ];
+        let file = fs::File::open(&request.input_jsonl).map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        let mut second_pass_unique = HashSet::new();
+        let mut second_input_hasher = Sha256::new();
+        let mut second_line_number = 0usize;
+        while read_bounded_line(&mut reader, &mut line)? {
+            second_line_number += 1;
+            second_input_hasher.update(&line);
+            let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+            if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
+            let example: InstructionExample = serde_json::from_slice(trimmed)
+                .map_err(|e| format!("invalid instruction record {second_line_number}: {e}"))?;
+            validate_instruction_example(&example, second_line_number, request.private_data_authorized)?;
+            let pair = format!("{}\0{}", example.instruction.trim(), example.response.trim());
+            if !second_pass_unique.insert(sha256_bytes(pair.as_bytes())) { continue; }
+            let bucket = source_bucket(&example.source_id);
+            let split = if bucket < 80 { 0 } else if bucket < 90 { 1 } else { 2 };
+            let mut serialized = serde_json::to_vec(&example).map_err(|e| e.to_string())?;
+            serialized.push(b'\n');
+            writers[split].write_record(&serialized)?;
+        }
+        if second_pass_unique.len() != unique_count || hex::encode(second_input_hasher.finalize()) != input_hash {
+            return Err("input changed while instruction splits were being prepared; retry the import".into());
+        }
+        for (name, writer) in ["train.jsonl", "validation.jsonl", "test.jsonl"].iter().zip(writers.iter()) {
+            if writer.count == 0 {
+                return Err(format!("deterministic source split produced an empty {name}; provide more diverse source_id values"));
+            }
+        }
+        let finalized = writers.into_iter().map(SplitWriter::finish).collect::<Result<Vec<_>, _>>()?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        Ok(InstructionDatasetManifest {
+            format_version: 1,
+            dataset_name: request.dataset_name.trim().to_owned(),
+            language: request.language.trim().to_owned(),
+            created_unix_seconds: now,
+            input_sha256: input_hash.clone(),
+            train_sha256: finalized[0].0.clone(),
+            validation_sha256: finalized[1].0.clone(),
+            test_sha256: finalized[2].0.clone(),
+            records_total: unique_count,
+            records_train: finalized[0].1,
+            records_validation: finalized[1].1,
+            records_test: finalized[2].1,
+            distinct_sources: sources.len(),
+            private_data_authorized: request.private_data_authorized,
+            split_policy: "source_id SHA-256 bucket: 0-79 train, 80-89 validation, 90-99 test".into(),
+        })
+    })();
+    let manifest = match staged_result {
+        Ok(value) => value,
+        Err(error) => { let _ = fs::remove_dir_all(&stage); return Err(error); }
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| {
+        let _ = fs::remove_dir_all(&stage); e.to_string()
+    })?;
+    let manifest_path = stage.join("instruction-manifest.json");
+    let manifest_write = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&manifest_path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&manifest_bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())
+    })();
+    if let Err(error) = manifest_write {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("write staged manifest: {error}"));
+    }
+    commit_instruction_stage(&stage, &request.output_dir)?;
     Ok(InstructionDatasetSummary {
         manifest_path: request.output_dir.join("instruction-manifest.json"),
-        records_total: examples.len(), records_train: train.len(),
-        records_validation: validation.len(), records_test: test.len(),
+        records_total: unique_count,
+        records_train: manifest.records_train,
+        records_validation: manifest.records_validation,
+        records_test: manifest.records_test,
         distinct_sources: sources.len(),
     })
+}
+
+
+fn validate_instruction_example(example: &InstructionExample, line: usize, private_authorized: bool) -> Result<(), String> {
+    if example.instruction.trim().is_empty() || example.response.trim().is_empty()
+        || example.source_id.trim().is_empty() || example.source.trim().is_empty()
+        || example.license.trim().is_empty()
+    {
+        return Err(format!("instruction record {line} is missing instruction, response, source_id, source, or license"));
+    }
+    if example.contains_private_data && !private_authorized {
+        return Err(format!("record {line} contains private data but explicit authorization was not provided"));
+    }
+    Ok(())
+}
+
+struct SplitWriter {
+    path: PathBuf,
+    writer: std::io::BufWriter<fs::File>,
+    hasher: Sha256,
+    count: usize,
+}
+
+impl SplitWriter {
+    fn create(path: PathBuf) -> Result<Self, String> {
+        let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            .map_err(|e| format!("create staged split {}: {e}", path.display()))?;
+        Ok(Self { path, writer: std::io::BufWriter::new(file), hasher: Sha256::new(), count: 0 })
+    }
+
+    fn write_record(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.writer.write_all(bytes).map_err(|e| e.to_string())?;
+        self.hasher.update(bytes);
+        self.count += 1;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(String, usize), String> {
+        self.writer.flush().map_err(|e| e.to_string())?;
+        self.writer.get_ref().sync_all().map_err(|e| e.to_string())?;
+        Ok((hex::encode(self.hasher.finalize()), self.count))
+    }
+}
+
+/// Publish all split files and the manifest as one recoverable replacement.
+/// The manifest is installed last so readers never treat a partial set as ready.
+fn commit_instruction_stage(stage: &Path, output: &Path) -> Result<(), String> {
+    let names = ["train.jsonl", "validation.jsonl", "test.jsonl", "instruction-manifest.json"];
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let backup = output.join(format!(".instruction-backup-{}-{nonce}", std::process::id()));
+    fs::create_dir(&backup).map_err(|e| format!("create dataset backup staging: {e}"))?;
+    let mut backed_up = Vec::new();
+    let mut installed = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for name in names {
+            let current = output.join(name);
+            if current.exists() {
+                fs::rename(&current, backup.join(name)).map_err(|e| format!("stage previous {name}: {e}"))?;
+                backed_up.push(name);
+            }
+        }
+        for name in names {
+            fs::rename(stage.join(name), output.join(name)).map_err(|e| format!("publish {name}: {e}"))?;
+            installed.push(name);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for name in installed.iter().rev() { let _ = fs::remove_file(output.join(name)); }
+        for name in backed_up.iter().rev() { let _ = fs::rename(backup.join(name), output.join(name)); }
+        let _ = fs::remove_dir_all(&backup);
+        let _ = fs::remove_dir_all(stage);
+        return Err(error);
+    }
+    let _ = fs::remove_dir_all(&backup);
+    let _ = fs::remove_dir_all(stage);
+    Ok(())
 }
 
 fn source_bucket(source_id: &str) -> u8 {
     let digest = Sha256::digest(source_id.as_bytes());
     digest[0] % 100
-}
-
-fn jsonl_bytes(lines: &[String]) -> Vec<u8> {
-    let mut output = Vec::new();
-    for line in lines {
-        output.extend_from_slice(line.as_bytes());
-        output.push(b'\n');
-    }
-    output
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp-{}-{nonce}", std::process::id()));
-    let temp = path.with_file_name(name);
-    let result = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
-            .map_err(|e| e.to_string())?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&temp, path).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&temp); }
-    result
 }
 
 #[cfg(test)]
@@ -419,6 +527,22 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+
+    #[test]
+    fn rejects_instruction_jsonl_records_over_the_streaming_limit() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("oversized.jsonl");
+        let mut file = fs::File::create(&input).unwrap();
+        file.write_all(format!("{{\"instruction\":\"{}\"}}", "x".repeat(MAX_RECORD_BYTES)).as_bytes()).unwrap();
+        let request = InstructionDatasetRequest {
+            input_jsonl: input, output_dir: root.join("out"),
+            dataset_name: "oversized".into(), language: "en".into(),
+            private_data_authorized: false,
+        };
+        assert!(prepare_instruction_dataset(&request).unwrap_err().contains("record exceeds"));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn readiness_accepts_valid_splits_and_detects_tampering() {
@@ -487,5 +611,38 @@ mod tests {
         };
         assert!(prepare_instruction_dataset(&request).unwrap_err().contains("at least 3 distinct"));
         fs::remove_dir_all(root).unwrap();
+    } 
+    #[test]
+    fn failed_split_generation_preserves_previous_dataset_files() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("same-bucket.jsonl");
+        let sources = (0..1000).map(|index| format!("source-{index}"))
+            .filter(|source| source_bucket(source) < 80).take(12).collect::<Vec<_>>();
+        let lines = sources.iter().enumerate().map(|(index, source)| {
+            serde_json::to_string(&InstructionExample {
+                instruction: format!("Question {index}"), response: format!("Answer {index}"),
+                source_id: source.clone(), source: "fixture".into(), license: "CC0".into(),
+                contains_private_data: false,
+            }).unwrap()
+        }).collect::<Vec<_>>();
+        fs::write(&input, lines.join("\n")).unwrap();
+        let output = root.join("prepared");
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("train.jsonl"), "previous-train").unwrap();
+        fs::write(output.join("validation.jsonl"), "previous-validation").unwrap();
+        fs::write(output.join("test.jsonl"), "previous-test").unwrap();
+        fs::write(output.join("instruction-manifest.json"), "previous-manifest").unwrap();
+        let result = prepare_instruction_dataset(&InstructionDatasetRequest {
+            input_jsonl: input, output_dir: output.clone(), dataset_name: "failure".into(),
+            language: "en".into(), private_data_authorized: false,
+        });
+        assert!(result.unwrap_err().contains("empty validation.jsonl"));
+        assert_eq!(fs::read_to_string(output.join("train.jsonl")).unwrap(), "previous-train");
+        assert_eq!(fs::read_to_string(output.join("validation.jsonl")).unwrap(), "previous-validation");
+        assert_eq!(fs::read_to_string(output.join("test.jsonl")).unwrap(), "previous-test");
+        assert_eq!(fs::read_to_string(output.join("instruction-manifest.json")).unwrap(), "previous-manifest");
+        fs::remove_dir_all(root).unwrap();
     }
+
 }
