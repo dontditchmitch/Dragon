@@ -82,7 +82,7 @@ See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Dataset preparation
 
-The Training page supports local text-corpus preparation and restartable pretraining runs, plus a separate provenance-tracked instruction/SFT workflow. Both require explicit handling of private data, retain local integrity-checked artifacts, and require evaluation and explicit candidate promotion. See [local dataset preparation](docs/DATASET-PREPARATION.md), [instruction tuning](docs/INSTRUCTION-TUNING.md), and the [Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md).
+The Training page supports local text/Markdown and structured CSV/TSV corpus preparation (quoted fields, escaped quotes, and multiline values), plus a separate provenance-tracked instruction/SFT workflow. CSV/TSV rows are parsed incrementally, although prepared split records are still accumulated before writing; this is not yet a fully bounded-memory end-to-end pipeline. Both require explicit handling of private data, retain local integrity-checked artifacts, and require evaluation and explicit candidate promotion. See [local dataset preparation](docs/DATASET-PREPARATION.md), [instruction tuning](docs/INSTRUCTION-TUNING.md), and the [Dragon LLM development plan](docs/DRAGON-LLM-ROADMAP.md).
 
 ## Assistant foundation
 
