@@ -1,4 +1,5 @@
 ## Unreleased — Dragon 0.4.1
+- Make SFT run-manifest updates safe when replacing existing files on Windows: stage and sync the new artifact, preserve the previous manifest under a unique backup name, restore it if installation fails, and clean up after success. Add a regression test for replacing an existing artifact. CI verification is pending.
 - Make shared pretraining/SFT stop control terminal: late pause or resume requests can no longer revive a stopped worker, and resume only transitions a genuinely paused run. Add regression tests for stopped-state permanence and invalid resume transitions. Automated CI verification is pending for this change.
 - Stream approved personality-example JSONL exports to a unique staged file instead of building the complete serialized export in memory. Enforce a 256 MiB output limit, flush and sync before replacement, retain a backup of the previous export during installation, and attempt restoration if installation fails.
 - Add regression coverage proving that an export with no approved examples fails without replacing an existing valid export; the existing JSONL parsing test also verifies valid newline-delimited output.
