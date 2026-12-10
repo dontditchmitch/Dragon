@@ -76,6 +76,12 @@ pub struct DragonApp {
     selected_personality_thread_id: Option<String>,
 }
 
+/// Private conversation imports require explicit authorization; non-private
+/// character profiles must remain importable without a privacy attestation.
+fn can_add_personality_profile(contains_private: bool, private_authorized: bool) -> bool {
+    !contains_private || private_authorized
+}
+
 impl DragonApp {
     pub fn new(identity: Identity, hardware: HardwareSnapshot, node: NodeState,
         database: Database, settings: Settings, peer_security: PeerSecurity, assistant: Assistant,
@@ -903,8 +909,8 @@ impl DragonApp {
                     for profile in profiles {
                         ui.label(format!("{} — {} conversation(s), {} dialogue examples, {} lore entries", profile.name, profile.imported_thread_count, profile.imported_exchange_count, profile.lore_entries.len()));
                     }
-                    ui.label("Character identity, writing style, complete conversations, and linked lorebook text are organized together in Personality. Lore is retained as reference knowledge, not training data. Approved dialogue examples can separately enter supervised training; model weights change only after training and promotion of an evaluated candidate.");
-                    add_character_data = ui.add_enabled(self.sft_private_authorized, egui::Button::new("Add approved character data to Personality")).clicked();
+                    ui.label("Character identity, writing style, complete conversations, and linked lorebook text are organized together in Personality. Dragon automatically extracts conversations linked to each character from the archive. Lore is retained as reference knowledge, not training data. Adding the profile does not approve dialogue for training; review examples on the Assistant page and approve them individually before SFT.");
+                    add_character_data = ui.add_enabled(can_add_personality_profile(self.sft_contains_private, self.sft_private_authorized), egui::Button::new("Add character profile to Personality")).clicked();
                 });
             }
         }
@@ -1926,5 +1932,21 @@ impl eframe::App for DragonApp {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod personality_import_authorization_tests {
+    use super::can_add_personality_profile;
+
+    #[test]
+    fn non_private_character_profiles_can_be_added_without_private_authorization() {
+        assert!(can_add_personality_profile(false, false));
+    }
+
+    #[test]
+    fn private_character_profiles_require_explicit_authorization() {
+        assert!(!can_add_personality_profile(true, false));
+        assert!(can_add_personality_profile(true, true));
     }
 }
