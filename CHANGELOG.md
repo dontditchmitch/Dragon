@@ -1,4 +1,6 @@
 ## Unreleased
+- Detect installed and currently available system RAM on Windows, Linux, and macOS; refresh available memory while the Training screen is open.
+- Derive a conservative training budget from 70% of currently available RAM, recommend Low Memory/Balanced/High Capacity accordingly, and reject pretraining or SFT runs whose estimated peak memory exceeds that budget. Unknown memory detection falls back to a conservative 512 MiB budget.
 - Revoke supervised fine-tuning approval whenever the prepared dataset directory is edited, preventing a stale approval from authorizing a different dataset.
 - Simplified Knowledge & Learning into a guided import flow: plain-language format detection, personality/conversation/knowledge classification, and a clear separation between importing character data and training model weights.
 - Added sensible source, usage-terms, dataset-name, and local output-folder defaults so ordinary imports require fewer manual fields.
