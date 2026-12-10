@@ -5,9 +5,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use super::personality_data::{import_dexie_export, to_training_examples, PersonalityProfile};
-use std::{fs, path::{Path, PathBuf}};
+use std::{fs, io::{BufRead, BufReader}, path::{Path, PathBuf}};
 
 pub const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_JSONL_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_JSONL_RECORD_BYTES: usize = 1024 * 1024;
 pub const MAX_JSON_RECORDS: usize = 100_000;
 pub const MAX_JSON_DEPTH: usize = 32;
 
@@ -349,7 +351,85 @@ fn parse_record(value: &Value, mapping: &JsonFieldMapping, index: usize, default
 
 /// Parse a JSON/JSONL file into a bounded preview. The source is read-only;
 /// caller approval and a separate preparation action are required before training.
-pub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, default_source: &str, default_license: &str) -> Result<JsonDatasetPreview, JsonImportError> {
+
+/// Read one JSONL record without allowing an individual line to grow without
+/// bound. The file-level limit is checked separately before this reader starts.
+fn read_bounded_jsonl_line<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> Result<bool, JsonImportError> {
+    line.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(!line.is_empty());
+        }
+        let newline = available.iter().position(|byte| *byte == b'\\n');
+        let count = newline.map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(count) > MAX_JSONL_RECORD_BYTES {
+            return Err(JsonImportError::Invalid(format!(
+                "JSONL record exceeds the {} byte per-record limit",
+                MAX_JSONL_RECORD_BYTES
+            )));
+        }
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if newline.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+/// Stream JSONL records through the shared field mapper. Only the preview's
+/// normalized output records are retained; the source document and a second
+/// Vec<Value> are never loaded into memory.
+fn preview_jsonl_streaming(
+    path: &Path,
+    mapping: &JsonFieldMapping,
+    default_source: &str,
+    default_license: &str,
+) -> Result<JsonDatasetPreview, JsonImportError> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(JsonImportError::Invalid("source must be a non-empty regular file".into()));
+    }
+    if metadata.len() > MAX_JSONL_BYTES {
+        return Err(JsonImportError::TooLarge);
+    }
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut line = Vec::new();
+    let mut records = Vec::new();
+    let mut warnings = Vec::new();
+    let mut line_no = 0usize;
+    while read_bounded_jsonl_line(&mut reader, &mut line)? {
+        line_no += 1;
+        let trimmed = line.strip_suffix(b"\\n").unwrap_or(&line);
+        let trimmed = trimmed.strip_suffix(b"\\r").unwrap_or(trimmed);
+        if trimmed.iter().all(u8::is_ascii_whitespace) { continue; }
+        let value: Value = serde_json::from_slice(trimmed)
+            .map_err(|error| JsonImportError::Json(format!("line {line_no}: {error}")))?;
+        check_depth(&value, 0)?;
+        match parse_record(&value, mapping, line_no, default_source, default_license) {
+            Ok(mut parsed) => records.append(&mut parsed),
+            Err(error) => warnings.push(format!("line {line_no}: {error}")),
+        }
+        if line_no > MAX_JSON_RECORDS || records.len() > MAX_JSON_RECORDS {
+            return Err(JsonImportError::Invalid("JSONL record count exceeds 100,000".into()));
+        }
+    }
+    if records.is_empty() {
+        return Err(JsonImportError::Invalid("no usable training records were found in JSONL".into()));
+    }
+    if !warnings.is_empty() {
+        warnings.push("Unmapped records are excluded from this preview; review before approving preparation.".into());
+    }
+    Ok(JsonDatasetPreview {
+        source_path: path.to_path_buf(),
+        format: "JSONL (streamed)".into(),
+        records,
+        warnings,
+        personality_profiles: Vec::new(),
+    })
+}
+
+\npub fn preview_json_dataset(path: impl AsRef<Path>, mapping: &JsonFieldMapping, default_source: &str, default_license: &str) -> Result<JsonDatasetPreview, JsonImportError> {
     let path = path.as_ref();
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() == 0 { return Err(JsonImportError::Invalid("source must be a non-empty regular file".into())); }
@@ -566,7 +646,26 @@ pub fn prepare_json_instruction_dataset(
         let _ = fs::remove_dir_all(root);
     }
 
-    #[test] fn detects_jsonl_content_even_when_extension_is_json() {
+
+    #[test]
+    fn streams_explicit_jsonl_without_whole_file_document_parsing() {
+        let p = fixture("streamed-jsonl", "{\\"instruction\\":\\"Q1\\",\\"response\\":\\"A1\\"}\\n{\\"instruction\\":\\"Q2\\",\\"response\\":\\"A2\\"}\\n");
+        fs::rename(&p, p.with_extension("jsonl")).unwrap();
+        let p = p.with_extension("jsonl");
+        let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
+        assert_eq!(preview.format, "JSONL (streamed)");
+        assert_eq!(preview.records.len(), 2);
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn rejects_oversized_streamed_jsonl_record() {
+        let p = std::env::temp_dir().join(format!("dragon-jsonl-limit-{}.jsonl", std::process::id()));
+        fs::write(&p, format!("{{\\"instruction\\":\\"{}\\",\\"response\\":\\"A\\"}}", "x".repeat(MAX_JSONL_RECORD_BYTES))).unwrap();
+        assert!(preview_jsonl_streaming(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").is_err());
+        let _ = fs::remove_file(p);
+    }
+\n    #[test] fn detects_jsonl_content_even_when_extension_is_json() {
         let p = fixture("jsonl-content", "{\"instruction\":\"Q1\",\"response\":\"A1\"}\n{\"instruction\":\"Q2\",\"response\":\"A2\"}");
         let preview = preview_json_dataset(&p, &JsonFieldMapping::defaults(), "fixture", "CC0").unwrap();
         assert_eq!(preview.format, "JSONL");
